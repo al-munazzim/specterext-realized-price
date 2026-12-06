@@ -32,8 +32,10 @@ class ExtensionShellTests(unittest.TestCase):
             self.assertIn("login_required", [ast.unparse(d) for d in route.decorator_list])
             self.assertIn("methods=['GET']", ast.unparse(route))
         wallet = next(n for n in routes if n.name == "wallet_view")
-        self.assertIn("current_user.wallet_manager.get_by_alias(wallet_alias)",
-                      ast.unparse(wallet))
+        self.assertIn("current_user.wallet_manager", ast.unparse(wallet))
+        self.assertIn("manager.get_by_alias(wallet_alias)", ast.unparse(wallet))
+        self.assertIn("manager.wallets.values()", ast.unparse(wallet))
+        self.assertIn("return ('', 404)", ast.unparse(wallet))
         self.assertNotIn("app.specter.wallet_manager.get_by_alias", ast.unparse(wallet))
 
     def test_display_is_disabled_by_default(self):

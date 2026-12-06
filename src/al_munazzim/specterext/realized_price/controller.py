@@ -19,8 +19,15 @@ def index():
 @realized_price_endpoint.route("/wallet/<wallet_alias>/realized-price", methods=["GET"])
 @login_required
 def wallet_view(wallet_alias):
-    # Resolve against this user's wallet manager, never the global Specter manager.
-    wallet = current_user.wallet_manager.get_by_alias(wallet_alias)
+    # Resolve only aliases owned by this user. Specter's get_by_alias raises
+    # SpecterError for an unknown alias; its global handler redirects and can
+    # reveal details, so return a uniform 404 before invoking it.
+    manager = current_user.wallet_manager
+    # Specter's global NotFound handler returns HTTP 200 for JSON Accept;
+    # respond directly so absent/foreign aliases consistently yield 404.
+    if not any(w and w.alias == wallet_alias for w in manager.wallets.values()):
+        return "", 404
+    wallet = manager.get_by_alias(wallet_alias)
     return render_template(
         "realized_price/wallet.jinja",
         wallet=wallet,
