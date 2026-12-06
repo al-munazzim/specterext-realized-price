@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "al-munazzim-specterext-realized-price"
+version = "0.0.1"
+description = "Offline calculation core for a future Specter Desktop realized-price extension"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["al_munazzim*"]
+namespaces = true
