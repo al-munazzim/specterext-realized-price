@@ -3,12 +3,13 @@
 import os
 import sqlite3
 import stat
+from decimal import Decimal
 
 from flask import current_app, render_template, request
 from flask_login import current_user, login_required
 from cryptoadvance.specter.services import callbacks
 
-from .manual_store import import_manual_csv
+from .manual_store import import_manual_csv, parse_manual_csv
 from .service import RealizedPriceExtension
 
 realized_price_endpoint = RealizedPriceExtension.blueprint
@@ -55,10 +56,29 @@ def wallet_view(wallet_alias):
                         raise OSError("private rate file required")
                 finally:
                     os.close(fd)
+                # The CSV library supports explicit replacements, but this form
+                # has no preview/confirmation. Refuse changes to existing days.
+                rates = parse_manual_csv(text)
                 with sqlite3.connect(db) as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                    "AND name='manual_daily_rates'").fetchone():
+                        for (source, currency, day), rate in rates.items():
+                            existing = conn.execute(
+                                "SELECT rate FROM manual_daily_rates "
+                                "WHERE source=? AND currency=? AND day=?",
+                                (source, currency, day),
+                            ).fetchone()
+                            if existing and Decimal(existing[0]) != rate:
+                                raise ValueError("manual rate replacement requires confirmation")
                     count = import_manual_csv(conn, text)
                 message = f"Imported {count} local daily rates. Display remains disabled."
-            except (KeyError, ValueError, UnicodeError):
+            except ValueError as exc:
+                if str(exc) == "manual rate replacement requires confirmation":
+                    message, status = "Existing rate differs; no rates imported. Replacement requires a future confirmation flow.", 409
+                else:
+                    message, status = "Invalid CSV; no rates imported.", 400
+            except (KeyError, UnicodeError):
                 message, status = "Invalid CSV; no rates imported.", 400
             except (OSError, sqlite3.Error):
                 message, status = "Local rate import unavailable.", 500

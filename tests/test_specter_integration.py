@@ -77,6 +77,18 @@ class SpecterIntegrationTests(unittest.TestCase):
                 self.assertEqual(bad.status_code, 400)
                 with sqlite3.connect(db) as conn:
                     self.assertEqual(conn.execute("SELECT rate FROM manual_daily_rates").fetchall(), [("42",)])
+                replacement = client.post(url, data={"csrf_token": csrf,
+                    "rates_csv": "currency,day,rate\nUSD,2024-01-01,99\nUSD,2024-01-02,100\n"})
+                self.assertEqual(replacement.status_code, 409)
+                with sqlite3.connect(db) as conn:
+                    self.assertEqual(conn.execute("SELECT day, rate FROM manual_daily_rates").fetchall(),
+                                     [("2024-01-01", "42")])
+                same = client.post(url, data={"csrf_token": csrf,
+                    "rates_csv": "currency,day,rate\nUSD,2024-01-01,42\nUSD,2024-01-02,100\n"})
+                self.assertEqual(same.status_code, 200)
+                with sqlite3.connect(db) as conn:
+                    self.assertEqual(conn.execute("SELECT day, rate FROM manual_daily_rates ORDER BY day").fetchall(),
+                                     [("2024-01-01", "42"), ("2024-01-02", "100")])
                 self.assertEqual(client.post(url, data={"csrf_token": csrf,
                                                     "rates_csv": "x" * (1024 * 1024)}).status_code, 413)
 
