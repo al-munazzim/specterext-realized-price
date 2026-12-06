@@ -123,6 +123,47 @@ class SpecterIntegrationTests(unittest.TestCase):
                 with sqlite3.connect(db) as conn:
                     self.assertEqual(conn.execute("SELECT day, rate FROM manual_daily_rates ORDER BY day").fetchall(),
                                      [("2024-01-01", "42"), ("2024-01-02", "100")])
+                correction = client.post(url, data={"csrf_token": csrf, "action": "preview_correction",
+                                                    "day": "2024-01-01", "rate": "99.25", "note": "own CSV"})
+                self.assertEqual(correction.status_code, 200)
+                self.assertIn(b"old 42 USD/BTC", correction.data)
+                self.assertIn(b"proposed 99.25 USD/BTC", correction.data)
+                token = re.search(rb'name="correction_token" value="([^"]+)"', correction.data).group(1).decode()
+                with sqlite3.connect(db) as conn:
+                    self.assertEqual(conn.execute("SELECT rate FROM manual_daily_rates WHERE day='2024-01-01'").fetchone()[0], "42")
+                self.assertEqual(client.post(url, data={"action": "confirm_correction", "correction_token": token}).status_code, 302)
+                self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "confirm_correction",
+                                                         "correction_token": token + "bad"}).status_code, 409)
+                self.assertEqual(client.post("/svc/realized_price/wallet/other/realized-price",
+                    data={"csrf_token": csrf, "action": "confirm_correction", "correction_token": token}).status_code, 409)
+                confirmed = client.post(url, data={"csrf_token": csrf, "action": "confirm_correction",
+                                                    "correction_token": token})
+                self.assertEqual(confirmed.status_code, 200)
+                self.assertIn(b"Manual rate corrected and audit entry saved", confirmed.data)
+                self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "confirm_correction",
+                                                         "correction_token": token}).status_code, 409)
+                with sqlite3.connect(db) as conn:
+                    self.assertEqual(conn.execute("SELECT rate FROM manual_daily_rates WHERE day='2024-01-01'").fetchone()[0], "99.25")
+                    self.assertEqual(conn.execute("SELECT old_rate,new_rate,actor,note FROM manual_rate_audit").fetchall(),
+                                     [("42", "99.25", str(admin.id), "own CSV")])
+                reverse = client.post(url, data={"csrf_token": csrf, "action": "preview_correction",
+                                                 "day": "2024-01-01", "rate": "42"})
+                self.assertEqual(reverse.status_code, 200)
+                reverse_match = re.search(rb'name="correction_token" value="([^"]+)"', reverse.data)
+                if reverse_match is None:
+                    self.fail("reverse correction preview lacks confirmation token")
+                reverse_token = reverse_match.group(1).decode()
+                self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "confirm_correction",
+                                                         "correction_token": reverse_token}).status_code, 200)
+                self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "confirm_correction",
+                                                         "correction_token": token}).status_code, 409)
+                with sqlite3.connect(db) as conn:
+                    self.assertEqual(conn.execute("SELECT rate FROM manual_daily_rates WHERE day='2024-01-01'").fetchone()[0], "42")
+                    self.assertEqual(conn.execute("SELECT count(*) FROM manual_rate_audit").fetchone()[0], 2)
+                self.assertEqual(client.post(url, data={"csrf_token": csrf, "rates_csv":
+                    "currency,day,rate\nUSD,2024-01-01,99.25\nUSD,2024-01-03,3\n"}).status_code, 409)
+                with sqlite3.connect(db) as conn:
+                    self.assertEqual(conn.execute("SELECT count(*) FROM manual_daily_rates").fetchone()[0], 2)
                 self.assertEqual(client.post(url, data={"csrf_token": csrf,
                                                     "rates_csv": "x" * (1024 * 1024)}).status_code, 413)
 

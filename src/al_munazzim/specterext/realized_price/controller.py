@@ -1,6 +1,7 @@
 """Authenticated wallet shell and local, manual-only rate import."""
 
 import os
+import secrets
 import sqlite3
 import stat
 from decimal import Decimal
@@ -8,9 +9,10 @@ from urllib.parse import quote
 
 from flask import current_app, render_template, request
 from flask_login import current_user, login_required
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from cryptoadvance.specter.services import callbacks
 
-from .manual_store import import_manual_csv, parse_manual_csv
+from .manual_store import import_manual_csv, parse_manual_csv, correct_manual_rate, _day, _rate
 from .display_consent import display_enabled, set_display_enabled
 from .manual_store import load_manual_rates
 from .rate_policy import utc_day
@@ -26,6 +28,17 @@ def index():
     return render_template("realized_price/index.jinja")
 
 
+def _existing_rate_db(data_folder):
+    """Only use an already existing, private local store for correction."""
+    directory = os.path.join(data_folder, "extensions", RealizedPriceExtension.id, "manual-rates")
+    db = os.path.join(directory, "rates.sqlite3")
+    for path, kind in ((directory, stat.S_ISDIR), (db, stat.S_ISREG)):
+        info = os.stat(path, follow_symlinks=False)
+        if not kind(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise OSError("private rate store required")
+    return db
+
+
 @realized_price_endpoint.route("/wallet/<wallet_alias>/realized-price", methods=["GET", "POST"])
 @login_required
 def wallet_view(wallet_alias):
@@ -34,7 +47,7 @@ def wallet_view(wallet_alias):
     if not any(w and w.alias == wallet_alias for w in manager.wallets.values()):
         return "", 404
     wallet = manager.get_by_alias(wallet_alias)
-    message, status = None, 200
+    message, status, preview = None, 200, None
     user_id = str(current_user.id)
     data_folder = current_app.specter.data_folder
     if request.method == "POST" and request.form.get("action") == "display":
@@ -47,6 +60,47 @@ def wallet_view(wallet_alias):
                 message = "Display preference saved. Historical values are not available yet."
             except (OSError, sqlite3.Error):
                 message, status = "Display preference unavailable.", 500
+    elif request.method == "POST" and request.form.get("action") in ("preview_correction", "confirm_correction"):
+        if request.content_length is None or request.content_length > 4096:
+            message, status = "Correction request too large.", 413
+        else:
+            try:
+                db = _existing_rate_db(data_folder)
+                signer = URLSafeTimedSerializer(current_app.secret_key, salt="realized-manual-correction-v1")
+                if request.form["action"] == "preview_correction":
+                    day = _day(request.form["day"])
+                    proposed = str(_rate(request.form["rate"]))
+                    note = request.form.get("note", "")
+                    if len(note) > 500:
+                        raise ValueError("note too long")
+                    with sqlite3.connect("file:" + quote(db) + "?mode=ro", uri=True) as conn:
+                        row = conn.execute(
+                            "SELECT rate FROM manual_daily_rates WHERE source='manual' AND currency='USD' AND day=?",
+                            (day,),
+                        ).fetchone()
+                    if row is None:
+                        raise ValueError("existing rate required")
+                    old = str(_rate(row[0]))
+                    if Decimal(old) == Decimal(proposed):
+                        raise ValueError("unchanged rate")
+                    payload = [user_id, wallet_alias, "USD", day, old, proposed, note,
+                               secrets.token_urlsafe(24)]
+                    preview = {"day": day, "old": old, "new": proposed, "note": note,
+                               "token": signer.dumps(payload)}
+                    message = "Review the old and proposed rates before confirming. Nothing changed yet."
+                else:
+                    payload = signer.loads(request.form["correction_token"], max_age=600)
+                    if not isinstance(payload, list) or len(payload) != 8 or payload[:2] != [user_id, wallet_alias] or payload[2] != "USD":
+                        raise ValueError("invalid correction confirmation")
+                    _, _, currency, day, old, proposed, note, nonce = payload
+                    with sqlite3.connect(db) as conn:
+                        conn.execute("BEGIN IMMEDIATE")
+                        correct_manual_rate(conn, currency, day, old, proposed, user_id, note, nonce=nonce)
+                    message = "Manual rate corrected and audit entry saved."
+            except (BadSignature, SignatureExpired, KeyError, ValueError, TypeError):
+                message, status = "Correction unavailable or stale; preview again. No rate changed.", 409
+            except (OSError, sqlite3.Error):
+                message, status = "Local rate correction unavailable.", 500
     elif request.method == "POST" and request.form.get("action", "import") == "import":
         # Specter's Flask-WTF CSRFProtect checks POST before this handler.
         if request.content_length is None or request.content_length > 1024 * 1024:
@@ -92,7 +146,7 @@ def wallet_view(wallet_alias):
                 message = f"Imported {count} local daily rates. Display remains disabled."
             except ValueError as exc:
                 if str(exc) == "manual rate replacement requires confirmation":
-                    message, status = "Existing rate differs; no rates imported. Replacement requires a future confirmation flow.", 409
+                    message, status = "Existing rate differs; no rates imported. Use the separate correction preview and confirmation form.", 409
                 else:
                     message, status = "Invalid CSV; no rates imported.", 400
             except (KeyError, UnicodeError):
@@ -140,6 +194,7 @@ def wallet_view(wallet_alias):
         wallet=wallet,
         wallet_alias=wallet_alias,
         import_message=message,
+        correction_preview=preview,
         display_enabled=enabled,
         result=result,
         details=details,

@@ -70,7 +70,7 @@ def parse_manual_csv(text: str) -> Dict[RateKey, Decimal]:
 
 
 def import_manual_csv(conn: sqlite3.Connection, text: str) -> int:
-    """Atomically upsert validated manual rates; return number of input rows.
+    """Atomically insert new manual rates; never replace corrections implicitly.
 
     A savepoint preserves a caller's enclosing transaction on failure. SQLite
     connections are not shared across users without host-side access controls.
@@ -82,10 +82,16 @@ def import_manual_csv(conn: sqlite3.Connection, text: str) -> int:
                      "source TEXT NOT NULL, currency TEXT NOT NULL, day TEXT NOT NULL, "
                      "rate TEXT NOT NULL, schema_version INTEGER NOT NULL, "
                      "PRIMARY KEY (source, currency, day))")
+        for (source, currency, day), rate in rates.items():
+            old = conn.execute(
+                "SELECT rate FROM manual_daily_rates WHERE source=? AND currency=? AND day=?",
+                (source, currency, day),
+            ).fetchone()
+            if old is not None and _rate(old[0]) != rate:
+                raise ValueError("manual rate replacement requires confirmation")
         conn.executemany(
-            "INSERT INTO manual_daily_rates (source, currency, day, rate, schema_version) "
-            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(source, currency, day) "
-            "DO UPDATE SET rate=excluded.rate, schema_version=excluded.schema_version",
+            "INSERT OR IGNORE INTO manual_daily_rates (source, currency, day, rate, schema_version) "
+            "VALUES (?, ?, ?, ?, ?)",
             [(source, currency, day, str(rate), SCHEMA_VERSION)
              for (source, currency, day), rate in rates.items()],
         )
@@ -95,6 +101,54 @@ def import_manual_csv(conn: sqlite3.Connection, text: str) -> int:
         conn.execute("RELEASE SAVEPOINT manual_rate_import")
         raise
     return len(rates)
+
+
+def correct_manual_rate(conn: sqlite3.Connection, currency: str, day: str,
+                        expected: str, proposed: str, actor: str, note: str = "",
+                        nonce: str = "") -> None:
+    """Replace one already-present rate after a preview; append an immutable audit row.
+
+    Caller must hold a write transaction (BEGIN IMMEDIATE for file databases).
+    The expected rate protects against corrections made after the preview.
+    """
+    currency, day = _currency(currency), _day(day)
+    old_rate, new_rate = _rate(expected), _rate(proposed)
+    if not actor or len(actor) > 256 or len(note) > 500 or len(nonce) > 256:
+        raise ValueError("invalid audit metadata")
+    conn.execute("SAVEPOINT manual_rate_correction")
+    try:
+        row = conn.execute(
+            "SELECT rate FROM manual_daily_rates WHERE source=? AND currency=? AND day=?",
+            (MANUAL_SOURCE, currency, day),
+        ).fetchone()
+        if row is None or _rate(row[0]) != old_rate or old_rate == new_rate:
+            raise ValueError("rate changed since preview or correction is unchanged")
+        conn.execute("CREATE TABLE IF NOT EXISTS manual_rate_audit ("
+                     "id INTEGER PRIMARY KEY, source TEXT NOT NULL, currency TEXT NOT NULL, "
+                     "day TEXT NOT NULL, old_rate TEXT NOT NULL, new_rate TEXT NOT NULL, "
+                     "actor TEXT NOT NULL, note TEXT NOT NULL, nonce TEXT UNIQUE, "
+                     "changed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))")
+        # Existing installations may have an audit table from before one-use tokens.
+        if not any(row[1] == "nonce" for row in conn.execute("PRAGMA table_info(manual_rate_audit)")):
+            conn.execute("ALTER TABLE manual_rate_audit ADD COLUMN nonce TEXT")
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS manual_rate_audit_nonce "
+                         "ON manual_rate_audit(nonce)")
+        if nonce and conn.execute("SELECT 1 FROM manual_rate_audit WHERE nonce=?", (nonce,)).fetchone():
+            raise ValueError("correction confirmation already used")
+        conn.execute(
+            "INSERT INTO manual_rate_audit (source,currency,day,old_rate,new_rate,actor,note,nonce) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (MANUAL_SOURCE, currency, day, row[0], str(new_rate), actor, note, nonce or None),
+        )
+        conn.execute(
+            "UPDATE manual_daily_rates SET rate=? WHERE source=? AND currency=? AND day=?",
+            (str(new_rate), MANUAL_SOURCE, currency, day),
+        )
+        conn.execute("RELEASE SAVEPOINT manual_rate_correction")
+    except Exception:
+        conn.execute("ROLLBACK TO SAVEPOINT manual_rate_correction")
+        conn.execute("RELEASE SAVEPOINT manual_rate_correction")
+        raise
 
 
 def load_manual_rates(conn: sqlite3.Connection, currency: str, days: Iterable[str]) -> Dict[RateKey, Decimal]:

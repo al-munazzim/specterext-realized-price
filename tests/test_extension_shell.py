@@ -26,7 +26,7 @@ class ExtensionShellTests(unittest.TestCase):
 
     def test_routes_are_authenticated(self):
         tree = ast.parse((PKG / "controller.py").read_text())
-        routes = [n for n in tree.body if isinstance(n, ast.FunctionDef)]
+        routes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and not n.name.startswith('_')]
         self.assertEqual({n.name for n in routes}, {"index", "wallet_view"})
         for route in routes:
             self.assertIn("login_required", [ast.unparse(d) for d in route.decorator_list])
