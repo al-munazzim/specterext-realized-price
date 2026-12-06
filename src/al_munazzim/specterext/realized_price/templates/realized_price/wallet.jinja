@@ -1,0 +1,10 @@
+{% extends "wallet/components/wallet_tab.jinja" %}
+{% set tab = 'wallet_view' %}
+{% block content %}
+<div class="card" style="padding: 20px; margin: 20px auto; max-width: 700px;">
+    <h2>Realized Price (preview)</h2>
+    <p>Historical exchange rates and wallet metrics are not available yet. No price requests are made and no wallet identifiers are sent to a provider.</p>
+    <label><input type="checkbox" disabled> Show historical fiat values (not available yet)</label>
+    <p>This will represent the exchange rate when each unspent output was created, not your purchase price or tax cost basis.</p>
+</div>
+{% endblock %}
