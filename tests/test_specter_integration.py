@@ -164,6 +164,38 @@ class SpecterIntegrationTests(unittest.TestCase):
                     "currency,day,rate\nUSD,2024-01-01,99.25\nUSD,2024-01-03,3\n"}).status_code, 409)
                 with sqlite3.connect(db) as conn:
                     self.assertEqual(conn.execute("SELECT count(*) FROM manual_daily_rates").fetchone()[0], 2)
+                from al_munazzim.specterext.realized_price.history_import import CONVENTION
+                history = "day,currency,rate\n2011-01-01,USD,1\n2011-01-03,USD,3\n"
+                fields = {"csrf_token": csrf, "history_csv": history,
+                          "history_source": "own-archive", "history_provenance": "personal export v1",
+                          "history_license": "check original license", "history_convention": CONVENTION}
+                self.assertEqual(client.post(url, data={**fields, "action": "preview_history"},
+                                             follow_redirects=False).status_code, 200)
+                self.assertEqual(client.post(url, data={**fields, "action": "confirm_history"}).status_code, 409)
+                with sqlite3.connect(db) as conn:
+                    self.assertFalse(conn.execute("SELECT 1 FROM sqlite_master WHERE name='history_series'").fetchone())
+                history_view = client.post(url, data={**fields, "action": "preview_history"})
+                self.assertIn(b"2011-01-02", history_view.data)
+                self.assertIn(b"missing days: 1", history_view.data)
+                history_match = re.search(rb'name="history_token" value="([^"]+)"', history_view.data)
+                if history_match is None:
+                    self.fail("history preview lacks confirmation token")
+                token = history_match.group(1).decode()
+                self.assertEqual(client.post(url, data={**fields, "action": "confirm_history",
+                                                         "history_token": token, "history_csv": history + "2011-01-04,USD,4\n"}).status_code, 409)
+                with sqlite3.connect(db) as conn:
+                    self.assertFalse(conn.execute("SELECT 1 FROM sqlite_master WHERE name='history_series'").fetchone())
+                done = client.post(url, data={**fields, "action": "confirm_history", "history_token": token})
+                self.assertEqual(done.status_code, 200)
+                self.assertIn(b"Imported 2 historical days", done.data)
+                self.assertEqual(client.post(url, data={**fields, "action": "confirm_history",
+                                                         "history_token": token}).status_code, 409)
+                with sqlite3.connect(db) as conn:
+                    self.assertEqual(conn.execute("SELECT day,rate FROM history_daily_rates ORDER BY day").fetchall(),
+                                     [("2011-01-01", "1"), ("2011-01-03", "3")])
+                    self.assertEqual(conn.execute("SELECT count(*) FROM manual_daily_rates").fetchone()[0], 2)
+                self.assertEqual(client.post("/svc/realized_price/wallet/other/realized-price",
+                    data={**fields, "action": "confirm_history", "history_token": token}).status_code, 409)
                 self.assertEqual(client.post(url, data={"csrf_token": csrf,
                                                     "rates_csv": "x" * (1024 * 1024)}).status_code, 413)
 
