@@ -51,10 +51,10 @@ class SpecterIntegrationTests(unittest.TestCase):
                             404,
                         )
                 admin = app.specter.user_manager.get_user("admin")
-                admin.wallet_manager.wallets["demo"] = SimpleNamespace(alias="demo", name="Demo")
+                admin.wallet_manager.wallets["demo"] = SimpleNamespace(alias="demo", name="Demo", full_utxo=[])
                 response = client.get(url)
                 self.assertEqual(response.status_code, 200)
-                self.assertIn(b"Historical exchange rates", response.data)
+                self.assertIn(b"Offline manual UTC-day rates", response.data)
                 self.assertIn(b'Enable local display preference', response.data)
                 self.assertEqual(client.get("/svc/realized_price/wallet/foreign/realized-price").status_code, 404)
                 self.assertEqual(client.post(url, data={"rates_csv": "currency,day,rate\nUSD,2024-01-01,42\n"}).status_code, 302)
@@ -75,6 +75,23 @@ class SpecterIntegrationTests(unittest.TestCase):
                 enabled = client.post(url, data={"csrf_token": csrf, "action": "display", "enabled": "on"})
                 self.assertEqual(enabled.status_code, 200)
                 self.assertIn(b'Disable local display preference', client.get(url).data)
+                from datetime import datetime, timezone
+                blocktime = int(datetime(2024, 1, 1, tzinfo=timezone.utc).timestamp())
+                admin.wallet_manager.wallets["demo"].full_utxo = [
+                    {"txid": "funded", "vout": 0, "amount": 2.0, "confirmations": 1,
+                     "blocktime": blocktime, "time": blocktime - 86400, "locked": True},
+                    {"txid": "missing", "vout": 1, "amount": 1.0, "confirmations": 1,
+                     "blocktime": blocktime + 86400, "locked": False},
+                    {"txid": "pending", "vout": 0, "amount": 0.5, "confirmations": 0,
+                     "time": blocktime, "locked": False},
+                ]
+                view = client.get(url)
+                self.assertEqual(view.status_code, 200)
+                self.assertIn(b"Partial realized value: 84 USD", view.data)
+                self.assertIn(b"2 / 3 confirmed BTC", view.data)
+                self.assertIn(b"rate unavailable", view.data)
+                self.assertIn(b"(locked)", view.data)
+                self.assertIn(b"Complete BTC-weighted rate: \xe2\x80\x94", view.data)
                 self.assertEqual(consent.stat().st_mode & 0o077, 0)
                 admin.wallet_manager.wallets["other"] = SimpleNamespace(alias="other", name="Other")
                 self.assertIn(b'Enable local display preference', client.get(
