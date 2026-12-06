@@ -3,7 +3,7 @@ import unittest
 from decimal import Decimal
 
 from al_munazzim.specterext.realized_price.manual_store import (
-    import_manual_csv, load_manual_rates, parse_manual_csv,
+    import_manual_csv, load_manual_rates, parse_manual_csv, correct_manual_rate,
 )
 from al_munazzim.specterext.realized_price.rate_policy import manual_rates
 
@@ -24,9 +24,20 @@ class ManualStoreTests(unittest.TestCase):
         self.assertEqual(manual_rates([0], "USD", rates), (None,))
         self.assertEqual(load_manual_rates(self.conn, "EUR", ["1970-01-01"]),
                          {("manual", "EUR", "1970-01-01"): Decimal("4")})
-        self.assertEqual(import_manual_csv(self.conn, "currency,day,rate\nUSD,1970-01-01,7\n"), 1)
+        with self.assertRaises(ValueError):
+            import_manual_csv(self.conn, "currency,day,rate\nUSD,1970-01-01,7\n")
+        correct_manual_rate(self.conn, "USD", "1970-01-01", "123.456", "7", "alice", "offline source")
         self.assertEqual(load_manual_rates(self.conn, "USD", ["1970-01-01"]),
                          {("manual", "USD", "1970-01-01"): Decimal("7")})
+        self.assertEqual(self.conn.execute(
+            "SELECT old_rate,new_rate,actor,note FROM manual_rate_audit").fetchall(),
+            [("123.456", "7", "alice", "offline source")])
+        with self.assertRaises(ValueError):
+            correct_manual_rate(self.conn, "USD", "1970-01-01", "123.456", "8", "alice")
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM manual_rate_audit").fetchone()[0], 1)
+        with self.assertRaises(ValueError):
+            import_manual_csv(self.conn, "currency,day,rate\nUSD,1970-01-01,8\nEUR,1970-01-02,2\n")
+        self.assertEqual(load_manual_rates(self.conn, "EUR", ["1970-01-02"]), {})
 
     def test_bad_csv_does_not_change_existing_data(self):
         import_manual_csv(self.conn, "currency,day,rate\nUSD,1970-01-01,9\n")
@@ -51,6 +62,9 @@ class ManualStoreTests(unittest.TestCase):
         self.conn.execute("CREATE TRIGGER reject_update BEFORE UPDATE ON manual_daily_rates "
                           "BEGIN SELECT RAISE(FAIL, 'reject'); END")
         with self.assertRaises(sqlite3.IntegrityError):
+            correct_manual_rate(self.conn, "USD", "1970-01-01", "9", "3", "alice")
+        self.assertIsNone(self.conn.execute("SELECT name FROM sqlite_master WHERE name='manual_rate_audit'").fetchone())
+        with self.assertRaises(ValueError):
             import_manual_csv(self.conn, "currency,day,rate\nUSD,1970-01-02,2\nUSD,1970-01-01,3\n")
         self.assertEqual(load_manual_rates(self.conn, "USD", ["1970-01-01", "1970-01-02"]),
                          {("manual", "USD", "1970-01-01"): Decimal("9")})

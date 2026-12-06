@@ -38,6 +38,25 @@
         <textarea id="rates_csv" name="rates_csv" rows="6" required></textarea>
         <button type="submit">Import local rates</button>
     </form>
+    <h3>Correct an existing offline USD rate</h3>
+    <p>Manual UTC-day rates are shared by all wallets and users on this Specter instance. Any user with access to a wallet can edit them; use separate instances if editorial isolation is required. Corrections are retained in a local audit trail. No network request is made.</p>
+    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="preview_correction">
+        <label for="correction_day">UTC day</label><input id="correction_day" name="day" type="date" required>
+        <label for="correction_rate">New USD/BTC rate</label><input id="correction_rate" name="rate" type="text" required>
+        <label for="correction_note">Provenance / note (optional)</label><input id="correction_note" name="note" maxlength="500">
+        <button type="submit">Preview correction</button>
+    </form>
+    {% if correction_preview %}
+    <p>Confirm correction for {{ correction_preview.day }}: old {{ correction_preview.old }} USD/BTC → proposed {{ correction_preview.new }} USD/BTC. Note: {{ correction_preview.note or '—' }}.</p>
+    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="confirm_correction">
+        <input type="hidden" name="correction_token" value="{{ correction_preview.token }}">
+        <button type="submit">Confirm replacement and record audit</button>
+    </form>
+    {% endif %}
     <p>This will represent the exchange rate when each unspent output was created, not your purchase price or tax cost basis.</p>
 </div>
 {% endblock %}
