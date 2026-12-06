@@ -5,8 +5,11 @@ node or regtest UI is involved. Never use an existing wallet data directory.
 """
 
 import os
+import re
+import sqlite3
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 
@@ -54,6 +57,40 @@ class SpecterIntegrationTests(unittest.TestCase):
                 self.assertIn(b"Historical exchange rates", response.data)
                 self.assertIn(b'type="checkbox" disabled', response.data)
                 self.assertEqual(client.get("/svc/realized_price/wallet/foreign/realized-price").status_code, 404)
+                self.assertEqual(client.post(url, data={"rates_csv": "currency,day,rate\nUSD,2024-01-01,42\n"}).status_code, 302)
+                self.assertFalse((Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3").exists())
+                match = re.search(rb'name="csrf_token" value="([^"]+)"', response.data)
+                self.assertIsNotNone(match)
+                csrf = match.group(1).decode()
+                self.assertEqual(client.post("/svc/realized_price/wallet/foreign/realized-price",
+                                             data={"csrf_token": csrf, "rates_csv": "currency,day,rate\nUSD,2024-01-01,42\n"}).status_code, 404)
+                good = client.post(url, data={"csrf_token": csrf, "rates_csv": "currency,day,rate\nUSD,2024-01-01,42\n"})
+                self.assertEqual(good.status_code, 200)
+                self.assertIn(b"Imported 1 local daily rates", good.data)
+                self.assertIn(b'type="checkbox" disabled', good.data)
+                db = Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3"
+                self.assertEqual(db.stat().st_mode & 0o077, 0)
+                self.assertEqual(db.parent.stat().st_mode & 0o077, 0)
+                with sqlite3.connect(db) as conn:
+                    self.assertEqual(conn.execute("SELECT rate FROM manual_daily_rates").fetchall(), [("42",)])
+                bad = client.post(url, data={"csrf_token": csrf, "rates_csv": "currency,day,rate\nUSD,2024-01-01,-1\n"})
+                self.assertEqual(bad.status_code, 400)
+                with sqlite3.connect(db) as conn:
+                    self.assertEqual(conn.execute("SELECT rate FROM manual_daily_rates").fetchall(), [("42",)])
+                replacement = client.post(url, data={"csrf_token": csrf,
+                    "rates_csv": "currency,day,rate\nUSD,2024-01-01,99\nUSD,2024-01-02,100\n"})
+                self.assertEqual(replacement.status_code, 409)
+                with sqlite3.connect(db) as conn:
+                    self.assertEqual(conn.execute("SELECT day, rate FROM manual_daily_rates").fetchall(),
+                                     [("2024-01-01", "42")])
+                same = client.post(url, data={"csrf_token": csrf,
+                    "rates_csv": "currency,day,rate\nUSD,2024-01-01,42\nUSD,2024-01-02,100\n"})
+                self.assertEqual(same.status_code, 200)
+                with sqlite3.connect(db) as conn:
+                    self.assertEqual(conn.execute("SELECT day, rate FROM manual_daily_rates ORDER BY day").fetchall(),
+                                     [("2024-01-01", "42"), ("2024-01-02", "100")])
+                self.assertEqual(client.post(url, data={"csrf_token": csrf,
+                                                    "rates_csv": "x" * (1024 * 1024)}).status_code, 413)
 
 
 if __name__ == "__main__":
