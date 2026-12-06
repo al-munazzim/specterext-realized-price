@@ -104,7 +104,8 @@ def import_manual_csv(conn: sqlite3.Connection, text: str) -> int:
 
 
 def correct_manual_rate(conn: sqlite3.Connection, currency: str, day: str,
-                        expected: str, proposed: str, actor: str, note: str = "") -> None:
+                        expected: str, proposed: str, actor: str, note: str = "",
+                        nonce: str = "") -> None:
     """Replace one already-present rate after a preview; append an immutable audit row.
 
     Caller must hold a write transaction (BEGIN IMMEDIATE for file databases).
@@ -112,7 +113,7 @@ def correct_manual_rate(conn: sqlite3.Connection, currency: str, day: str,
     """
     currency, day = _currency(currency), _day(day)
     old_rate, new_rate = _rate(expected), _rate(proposed)
-    if not actor or len(actor) > 256 or len(note) > 500:
+    if not actor or len(actor) > 256 or len(note) > 500 or len(nonce) > 256:
         raise ValueError("invalid audit metadata")
     conn.execute("SAVEPOINT manual_rate_correction")
     try:
@@ -125,12 +126,19 @@ def correct_manual_rate(conn: sqlite3.Connection, currency: str, day: str,
         conn.execute("CREATE TABLE IF NOT EXISTS manual_rate_audit ("
                      "id INTEGER PRIMARY KEY, source TEXT NOT NULL, currency TEXT NOT NULL, "
                      "day TEXT NOT NULL, old_rate TEXT NOT NULL, new_rate TEXT NOT NULL, "
-                     "actor TEXT NOT NULL, note TEXT NOT NULL, "
+                     "actor TEXT NOT NULL, note TEXT NOT NULL, nonce TEXT UNIQUE, "
                      "changed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))")
+        # Existing installations may have an audit table from before one-use tokens.
+        if not any(row[1] == "nonce" for row in conn.execute("PRAGMA table_info(manual_rate_audit)")):
+            conn.execute("ALTER TABLE manual_rate_audit ADD COLUMN nonce TEXT")
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS manual_rate_audit_nonce "
+                         "ON manual_rate_audit(nonce)")
+        if nonce and conn.execute("SELECT 1 FROM manual_rate_audit WHERE nonce=?", (nonce,)).fetchone():
+            raise ValueError("correction confirmation already used")
         conn.execute(
-            "INSERT INTO manual_rate_audit (source,currency,day,old_rate,new_rate,actor,note) "
-            "VALUES (?,?,?,?,?,?,?)",
-            (MANUAL_SOURCE, currency, day, row[0], str(new_rate), actor, note),
+            "INSERT INTO manual_rate_audit (source,currency,day,old_rate,new_rate,actor,note,nonce) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (MANUAL_SOURCE, currency, day, row[0], str(new_rate), actor, note, nonce or None),
         )
         conn.execute(
             "UPDATE manual_daily_rates SET rate=? WHERE source=? AND currency=? AND day=?",

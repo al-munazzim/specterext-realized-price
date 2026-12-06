@@ -39,6 +39,21 @@ class ManualStoreTests(unittest.TestCase):
             import_manual_csv(self.conn, "currency,day,rate\nUSD,1970-01-01,8\nEUR,1970-01-02,2\n")
         self.assertEqual(load_manual_rates(self.conn, "EUR", ["1970-01-02"]), {})
 
+    def test_correction_token_cannot_replay_after_rate_cycles_back(self):
+        import_manual_csv(self.conn, "currency,day,rate\nUSD,1970-01-01,10\n")
+        # Simulate the audit schema installed by the previous version.
+        self.conn.execute("CREATE TABLE manual_rate_audit ("
+                          "id INTEGER PRIMARY KEY, source TEXT NOT NULL, currency TEXT NOT NULL, "
+                          "day TEXT NOT NULL, old_rate TEXT NOT NULL, new_rate TEXT NOT NULL, "
+                          "actor TEXT NOT NULL, note TEXT NOT NULL, "
+                          "changed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))")
+        correct_manual_rate(self.conn, "USD", "1970-01-01", "10", "20", "alice", nonce="preview-one")
+        correct_manual_rate(self.conn, "USD", "1970-01-01", "20", "10", "alice", nonce="preview-two")
+        with self.assertRaisesRegex(ValueError, "already used"):
+            correct_manual_rate(self.conn, "USD", "1970-01-01", "10", "20", "alice", nonce="preview-one")
+        self.assertEqual(self.conn.execute("SELECT rate FROM manual_daily_rates").fetchone()[0], "10")
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM manual_rate_audit").fetchone()[0], 2)
+
     def test_bad_csv_does_not_change_existing_data(self):
         import_manual_csv(self.conn, "currency,day,rate\nUSD,1970-01-01,9\n")
         bad = [

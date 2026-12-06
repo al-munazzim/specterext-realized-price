@@ -1,6 +1,7 @@
 """Authenticated wallet shell and local, manual-only rate import."""
 
 import os
+import secrets
 import sqlite3
 import stat
 from decimal import Decimal
@@ -82,18 +83,19 @@ def wallet_view(wallet_alias):
                     old = str(_rate(row[0]))
                     if Decimal(old) == Decimal(proposed):
                         raise ValueError("unchanged rate")
-                    payload = [user_id, wallet_alias, "USD", day, old, proposed, note]
+                    payload = [user_id, wallet_alias, "USD", day, old, proposed, note,
+                               secrets.token_urlsafe(24)]
                     preview = {"day": day, "old": old, "new": proposed, "note": note,
                                "token": signer.dumps(payload)}
                     message = "Review the old and proposed rates before confirming. Nothing changed yet."
                 else:
                     payload = signer.loads(request.form["correction_token"], max_age=600)
-                    if not isinstance(payload, list) or len(payload) != 7 or payload[:2] != [user_id, wallet_alias] or payload[2] != "USD":
+                    if not isinstance(payload, list) or len(payload) != 8 or payload[:2] != [user_id, wallet_alias] or payload[2] != "USD":
                         raise ValueError("invalid correction confirmation")
-                    _, _, currency, day, old, proposed, note = payload
+                    _, _, currency, day, old, proposed, note, nonce = payload
                     with sqlite3.connect(db) as conn:
                         conn.execute("BEGIN IMMEDIATE")
-                        correct_manual_rate(conn, currency, day, old, proposed, user_id, note)
+                        correct_manual_rate(conn, currency, day, old, proposed, user_id, note, nonce=nonce)
                     message = "Manual rate corrected and audit entry saved."
             except (BadSignature, SignatureExpired, KeyError, ValueError, TypeError):
                 message, status = "Correction unavailable or stale; preview again. No rate changed.", 409
