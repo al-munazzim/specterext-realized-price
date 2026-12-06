@@ -5,6 +5,15 @@
     <h2>Realized Price (preview)</h2>
     <p>Historical exchange rates and wallet metrics are not available yet. No price requests are made and no wallet identifiers are sent to a provider.</p>
     <label><input type="checkbox" disabled> Show historical fiat values (not available yet)</label>
+    <h3>Import offline daily rates</h3>
+    <p>Paste CSV with header <code>currency,day,rate</code>. Dates are UTC block days; rates are fiat per BTC. Importing does not enable display or request network prices.</p>
+    {% if import_message %}<p role="status">{{ import_message }}</p>{% endif %}
+    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label for="rates_csv">Daily rates CSV</label>
+        <textarea id="rates_csv" name="rates_csv" rows="6" required></textarea>
+        <button type="submit">Import local rates</button>
+    </form>
     <p>This will represent the exchange rate when each unspent output was created, not your purchase price or tax cost basis.</p>
 </div>
 {% endblock %}

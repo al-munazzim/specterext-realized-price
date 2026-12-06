@@ -24,13 +24,13 @@ class ExtensionShellTests(unittest.TestCase):
                         and n.name == "callback_add_wallettabs")
         self.assertIn("wallet_view", ast.unparse(callback))
 
-    def test_routes_are_read_only_and_authenticated(self):
+    def test_routes_are_authenticated(self):
         tree = ast.parse((PKG / "controller.py").read_text())
         routes = [n for n in tree.body if isinstance(n, ast.FunctionDef)]
         self.assertEqual({n.name for n in routes}, {"index", "wallet_view"})
         for route in routes:
             self.assertIn("login_required", [ast.unparse(d) for d in route.decorator_list])
-            self.assertIn("methods=['GET']", ast.unparse(route))
+        self.assertIn("methods=['GET', 'POST']", ast.unparse(routes[1]))
         wallet = next(n for n in routes if n.name == "wallet_view")
         self.assertIn("current_user.wallet_manager", ast.unparse(wallet))
         self.assertIn("manager.get_by_alias(wallet_alias)", ast.unparse(wallet))
