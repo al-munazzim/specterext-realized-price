@@ -40,8 +40,8 @@ class ExtensionShellTests(unittest.TestCase):
 
     def test_display_is_disabled_by_default(self):
         html = (PKG / "templates/realized_price/wallet.jinja").read_text()
-        self.assertIn('type="checkbox" disabled', html)
-        self.assertNotIn(' checked', html)
+        self.assertIn("'off' if display_enabled else 'on'", html)
+        self.assertIn('name="action" value="display"', html)
         self.assertNotIn('fetch(', html)
         self.assertNotIn('http', html)
 

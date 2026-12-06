@@ -10,6 +10,7 @@ from flask_login import current_user, login_required
 from cryptoadvance.specter.services import callbacks
 
 from .manual_store import import_manual_csv, parse_manual_csv
+from .display_consent import display_enabled, set_display_enabled
 from .service import RealizedPriceExtension
 
 realized_price_endpoint = RealizedPriceExtension.blueprint
@@ -30,7 +31,19 @@ def wallet_view(wallet_alias):
         return "", 404
     wallet = manager.get_by_alias(wallet_alias)
     message, status = None, 200
-    if request.method == "POST":
+    user_id = str(current_user.id)
+    data_folder = current_app.specter.data_folder
+    if request.method == "POST" and request.form.get("action") == "display":
+        value = request.form.get("enabled")
+        if value not in ("on", "off"):
+            message, status = "Invalid display preference.", 400
+        else:
+            try:
+                set_display_enabled(data_folder, user_id, wallet_alias, value == "on")
+                message = "Display preference saved. Historical values are not available yet."
+            except (OSError, sqlite3.Error):
+                message, status = "Display preference unavailable.", 500
+    elif request.method == "POST" and request.form.get("action", "import") == "import":
         # Specter's Flask-WTF CSRFProtect checks POST before this handler.
         if request.content_length is None or request.content_length > 1024 * 1024:
             message, status = "CSV too large (maximum 1 MiB).", 413
@@ -82,11 +95,19 @@ def wallet_view(wallet_alias):
                 message, status = "Invalid CSV; no rates imported.", 400
             except (OSError, sqlite3.Error):
                 message, status = "Local rate import unavailable.", 500
+    elif request.method == "POST":
+        message, status = "Invalid action.", 400
+    try:
+        enabled = display_enabled(data_folder, user_id, wallet_alias)
+    except (OSError, sqlite3.Error):
+        enabled = False
+        message, status = "Display preference unavailable.", 500
     return render_template(
         "realized_price/wallet.jinja",
         wallet=wallet,
         wallet_alias=wallet_alias,
         import_message=message,
+        display_enabled=enabled,
         ext_wallettabs=current_app.specter.service_manager.execute_ext_callbacks(
             callbacks.add_wallettabs
         ),
