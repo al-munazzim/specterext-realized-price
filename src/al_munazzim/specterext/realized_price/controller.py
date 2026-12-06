@@ -144,7 +144,7 @@ def wallet_view(wallet_alias):
                 message = f"Imported {count} local daily rates. Display remains disabled."
             except ValueError as exc:
                 if str(exc) == "manual rate replacement requires confirmation":
-                    message, status = "Existing rate differs; no rates imported. Replacement requires a future confirmation flow.", 409
+                    message, status = "Existing rate differs; no rates imported. Use the separate correction preview and confirmation form.", 409
                 else:
                     message, status = "Invalid CSV; no rates imported.", 400
             except (KeyError, UnicodeError):
