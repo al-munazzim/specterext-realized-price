@@ -4,12 +4,18 @@
 <div class="card" style="padding: 20px; margin: 20px auto; max-width: 700px;">
     <h2>Realized Price (preview)</h2>
     <p>Historical exchange rates and wallet metrics are not available yet. No price requests are made and no wallet identifiers are sent to a provider.</p>
-    <label><input type="checkbox" disabled> Show historical fiat values (not available yet)</label>
+    <p>Display preference for this user and wallet (off by default). This only saves a local preference; historical fiat values are not available yet. It does not enable provider access.</p>
+    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="display">
+        <button type="submit" name="enabled" value="{{ 'off' if display_enabled else 'on' }}">{{ 'Disable' if display_enabled else 'Enable' }} local display preference</button>
+    </form>
     <h3>Import offline daily rates</h3>
     <p>Paste CSV with header <code>currency,day,rate</code>. Dates are UTC block days; rates are fiat per BTC. Importing does not enable display or request network prices.</p>
     {% if import_message %}<p role="status">{{ import_message }}</p>{% endif %}
     <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="import">
         <label for="rates_csv">Daily rates CSV</label>
         <textarea id="rates_csv" name="rates_csv" rows="6" required></textarea>
         <button type="submit">Import local rates</button>
