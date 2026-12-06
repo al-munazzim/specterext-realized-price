@@ -3,13 +3,31 @@
 {% block content %}
 <div class="card" style="padding: 20px; margin: 20px auto; max-width: 700px;">
     <h2>Realized Price (preview)</h2>
-    <p>Historical exchange rates and wallet metrics are not available yet. No price requests are made and no wallet identifiers are sent to a provider.</p>
-    <p>Display preference for this user and wallet (off by default). This only saves a local preference; historical fiat values are not available yet. It does not enable provider access.</p>
+    <p>Offline manual UTC-day rates only (USD). No price requests are made and no wallet identifiers are sent to a provider. No bundled dataset or automatic provider updates.</p>
+    <p>Display preference for this user and wallet (off by default). It does not enable provider access.</p>
     <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="action" value="display">
         <button type="submit" name="enabled" value="{{ 'off' if display_enabled else 'on' }}">{{ 'Disable' if display_enabled else 'Enable' }} local display preference</button>
     </form>
+    {% if result %}
+    <h3>Wallet realized price — USD per BTC</h3>
+    <p>All current UTXOs, including locked outputs. Confirmed block day (UTC), not purchase date or tax cost basis.</p>
+    <p>Complete BTC-weighted rate: {{ result.realized_price if result.realized_price is not none else '—' }} USD/BTC</p>
+    <p>Valued coverage: {{ result.valued_btc }} / {{ result.confirmed_btc }} confirmed BTC
+       ({{ result.coverage * 100 if result.coverage is not none else '—' }}%). Pending: {{ result.pending_btc }} BTC.</p>
+    <p>Partial realized value: {{ result.partial_realized_value }} USD;
+       partial weighted rate: {{ result.partial_realized_price if result.partial_realized_price is not none else '—' }} USD/BTC.
+       These partial figures exclude missing and pending outputs.</p>
+    <table><caption>Unspent outputs (including locked)</caption>
+        <thead><tr><th>Output</th><th>BTC</th><th>UTC block day</th><th>Status</th><th>USD/BTC</th><th>Realized USD</th></tr></thead>
+        <tbody>{% for row in details %}
+        <tr><td><code>{{ row.txid }}:{{ row.vout }}</code>{% if row.locked %} (locked){% endif %}</td>
+            <td>{{ row.amount_btc }}</td><td>{{ row.day or '—' }}</td><td>{{ row.status }}</td>
+            <td>{{ row.rate if row.rate is not none else '—' }}</td><td>{{ row.value if row.value is not none else '—' }}</td></tr>
+        {% endfor %}</tbody>
+    </table>
+    {% endif %}
     <h3>Import offline daily rates</h3>
     <p>Paste CSV with header <code>currency,day,rate</code>. Dates are UTC block days; rates are fiat per BTC. Importing does not enable display or request network prices.</p>
     {% if import_message %}<p role="status">{{ import_message }}</p>{% endif %}

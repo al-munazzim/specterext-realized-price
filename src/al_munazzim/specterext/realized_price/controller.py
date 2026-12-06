@@ -4,6 +4,7 @@ import os
 import sqlite3
 import stat
 from decimal import Decimal
+from urllib.parse import quote
 
 from flask import current_app, render_template, request
 from flask_login import current_user, login_required
@@ -11,6 +12,9 @@ from cryptoadvance.specter.services import callbacks
 
 from .manual_store import import_manual_csv, parse_manual_csv
 from .display_consent import display_enabled, set_display_enabled
+from .manual_store import load_manual_rates
+from .rate_policy import utc_day
+from .wallet_snapshot import snapshot
 from .service import RealizedPriceExtension
 
 realized_price_endpoint = RealizedPriceExtension.blueprint
@@ -102,12 +106,43 @@ def wallet_view(wallet_alias):
     except (OSError, sqlite3.Error):
         enabled = False
         message, status = "Display preference unavailable.", 500
+    result, details = None, []
+    if enabled and status == 200:
+        try:
+            # Do not create a price database on page view. Open an existing private
+            # store read-only, without allowing a symlink or permissive files.
+            directory = os.path.join(data_folder, "extensions", RealizedPriceExtension.id, "manual-rates")
+            db = os.path.join(directory, "rates.sqlite3")
+            outputs = list(wallet.full_utxo)  # all outputs, including locked; never a paginated table
+            rates = {}
+            if os.path.lexists(directory):
+                directory_info = os.stat(directory, follow_symlinks=False)
+                if (not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_uid != os.getuid()
+                        or directory_info.st_mode & 0o077):
+                    raise OSError("private rate directory required")
+                if os.path.lexists(db):
+                    info = os.stat(db, follow_symlinks=False)
+                    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                            or info.st_mode & 0o077):
+                        raise OSError("private rate file required")
+                    days = [utc_day(o["blocktime"]) for o in outputs
+                            if o.get("confirmations", 0) > 0 and type(o.get("blocktime")) is int
+                            and o["blocktime"] >= 0]
+                    with sqlite3.connect("file:" + quote(db) + "?mode=ro", uri=True) as conn:
+                        rates = load_manual_rates(conn, "USD", days)
+            result, details = snapshot(wallet_alias, outputs, rates, enabled=True,
+                                       network=current_app.specter.chain or "mainnet", currency="USD")
+        except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+            message, status = "Local wallet valuation unavailable; no values shown.", 500
+            result, details = None, []
     return render_template(
         "realized_price/wallet.jinja",
         wallet=wallet,
         wallet_alias=wallet_alias,
         import_message=message,
         display_enabled=enabled,
+        result=result,
+        details=details,
         ext_wallettabs=current_app.specter.service_manager.execute_ext_callbacks(
             callbacks.add_wallettabs
         ),
