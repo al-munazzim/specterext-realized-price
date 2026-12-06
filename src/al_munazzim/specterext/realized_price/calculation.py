@@ -47,6 +47,7 @@ def calculate(utxos: Sequence[UtxoRate], currency: str) -> WalletResult:
     if not currency or not currency.isalpha() or len(currency) != 3:
         raise ValueError("currency must be a three-letter code")
     seen = set()
+    wallet_alias = None
     total_sat = confirmed_sat = pending_sat = valued_sat = 0
     values = []
     realized_value = Decimal(0)
@@ -54,6 +55,10 @@ def calculate(utxos: Sequence[UtxoRate], currency: str) -> WalletResult:
         key = (utxo.wallet_alias, utxo.txid, utxo.vout)
         if not utxo.wallet_alias or not utxo.txid or type(utxo.vout) is not int or utxo.vout < 0:
             raise ValueError("invalid UTXO identity")
+        if wallet_alias is None:
+            wallet_alias = utxo.wallet_alias
+        elif utxo.wallet_alias != wallet_alias:
+            raise ValueError("UTXOs from different wallets cannot be aggregated")
         if key in seen:
             raise ValueError("duplicate UTXO")
         seen.add(key)

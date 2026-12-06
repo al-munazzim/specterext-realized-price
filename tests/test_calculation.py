@@ -67,9 +67,9 @@ class CalculationTests(unittest.TestCase):
         self.assertEqual(result.partial_realized_value, Decimal("0.0001234567"))
         self.assertEqual(result.realized_price, Decimal("12345.67"))
 
-    def test_same_txid_in_different_wallet_is_allowed(self):
-        result = calculate([output("a", 1, Decimal(1)), output("a", 1, Decimal(1), wallet="other")], "USD")
-        self.assertEqual(result.valued_btc, Decimal("0.00000002"))
+    def test_different_wallets_cannot_be_aggregated(self):
+        with self.assertRaisesRegex(ValueError, "different wallets"):
+            calculate([output("a", 1, Decimal(1)), output("b", 1, Decimal(1), wallet="other")], "USD")
 
     def test_invalid_inputs_are_rejected(self):
         a = output("a", 1, Decimal(1))
