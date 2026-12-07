@@ -1,8 +1,10 @@
 import sqlite3
 import unittest
+from decimal import Decimal
 from al_munazzim.specterext.realized_price.history_import import (
-    CONVENTION, import_history, preview_history,
+    CONVENTION, import_history, preview_history, effective_rates,
 )
+from al_munazzim.specterext.realized_price.manual_store import import_manual_csv
 
 
 class HistoryImportTests(unittest.TestCase):
@@ -47,6 +49,26 @@ class HistoryImportTests(unittest.TestCase):
             preview_history(self.csv, *self.args, "Pacific close")
         with self.assertRaises(ValueError):
             preview_history(self.csv, "manual", self.args[1], self.args[2], CONVENTION)
+
+    def test_selected_series_missing_day_and_manual_override(self):
+        series = (self.args[0], "USD", CONVENTION)
+        import_history(self.db, self.csv, *self.args, CONVENTION)
+        days = ["2009-01-03", "2009-01-04", "2009-01-05"]
+        key = lambda day: ("manual", "USD", day)
+        rates = effective_rates(self.db, series, days, "USD")
+        self.assertEqual(rates, {key(days[0]): Decimal("0.01"), key(days[2]): Decimal("0.03")})
+        import_manual_csv(self.db, "currency,day,rate\nUSD,2009-01-03,9\nUSD,2009-01-04,8\n")
+        rates = effective_rates(self.db, series, days, "USD")
+        self.assertEqual(rates, {key(days[0]): Decimal("9"), key(days[1]): Decimal("8"),
+                                 key(days[2]): Decimal("0.03")})
+        self.assertEqual(effective_rates(self.db, None, days, "USD"),
+                         {key(days[0]): Decimal("9"), key(days[1]): Decimal("8")})
+        with self.assertRaises(ValueError):
+            effective_rates(self.db, ("another", "USD", CONVENTION), days, "USD")
+        with self.assertRaises(ValueError):
+            effective_rates(self.db, (self.args[0], "EUR", CONVENTION), days, "USD")
+        with self.assertRaises(ValueError):
+            effective_rates(self.db, (self.args[0], "USD", "Pacific close"), days, "USD")
 
     def test_database_failure_rolls_back_without_aborting_outer_transaction(self):
         self.db.execute("CREATE TABLE host_data (value TEXT)")

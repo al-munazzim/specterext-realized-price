@@ -1,7 +1,8 @@
-"""Authenticated wallet shell and local, manual-only rate import."""
+"""Authenticated wallet tab and offline rate import/series selection."""
 
 import os
 import hashlib
+import json
 import secrets
 import sqlite3
 import stat
@@ -14,9 +15,8 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from cryptoadvance.specter.services import callbacks
 
 from .manual_store import import_manual_csv, parse_manual_csv, correct_manual_rate, _day, _rate
-from .display_consent import display_enabled, set_display_enabled
-from .manual_store import load_manual_rates
-from .history_import import CONVENTION, preview_history, import_history
+from .display_consent import display_enabled, set_display_enabled, selected_series, set_selected_series
+from .history_import import CONVENTION, preview_history, import_history, list_series, effective_rates
 from .rate_policy import utc_day
 from .wallet_snapshot import snapshot
 from .service import RealizedPriceExtension
@@ -69,6 +69,15 @@ def wallet_view(wallet_alias):
     message, status, preview, history_preview = None, 200, None, None
     user_id = str(current_user.id)
     data_folder = current_app.specter.data_folder
+    available_series = []
+    try:
+        db = _existing_rate_db(data_folder)
+        with sqlite3.connect("file:" + quote(db) + "?mode=ro", uri=True) as conn:
+            available_series = [tuple(s) for s in list_series(conn) if s[1] == "USD" and s[2] == CONVENTION]
+    except FileNotFoundError:
+        pass
+    except (OSError, sqlite3.Error):
+        message, status = "Local history unavailable.", 500
     if request.method == "POST" and request.form.get("action") in ("preview_history", "confirm_history"):
         if request.content_length is None or request.content_length > 9 * 1024 * 1024:
             message, status = "History request too large (maximum 8 MiB CSV).", 413
@@ -112,9 +121,26 @@ def wallet_view(wallet_alias):
         else:
             try:
                 set_display_enabled(data_folder, user_id, wallet_alias, value == "on")
-                message = "Display preference saved. Historical values are not available yet."
+                message = "Display preference saved. Offline rates only."
             except (OSError, sqlite3.Error):
                 message, status = "Display preference unavailable.", 500
+    elif request.method == "POST" and request.form.get("action") == "select_series":
+        choice = request.form.get("series", "")
+        try:
+            if choice == "manual":
+                chosen = None
+            elif len(choice) <= 3200 and isinstance(json.loads(choice), list):
+                chosen = tuple(json.loads(choice))
+                if chosen not in available_series:
+                    raise ValueError("unknown series")
+            else:
+                raise ValueError("unknown series")
+            set_selected_series(data_folder, user_id, wallet_alias, chosen)
+            message = "Offline series selected; display and provider consent unchanged."
+        except (ValueError, TypeError):
+            message, status = "Invalid or unavailable series.", 409
+        except (OSError, sqlite3.Error):
+            message, status = "Local series selection unavailable.", 500
     elif request.method == "POST" and request.form.get("action") in ("preview_correction", "confirm_correction"):
         if request.content_length is None or request.content_length > 4096:
             message, status = "Correction request too large.", 413
@@ -212,33 +238,29 @@ def wallet_view(wallet_alias):
         message, status = "Invalid action.", 400
     try:
         enabled = display_enabled(data_folder, user_id, wallet_alias)
+        selected = selected_series(data_folder, user_id, wallet_alias)
     except (OSError, sqlite3.Error):
         enabled = False
+        selected = None
         message, status = "Display preference unavailable.", 500
     result, details = None, []
     if enabled and status == 200:
         try:
             # Do not create a price database on page view. Open an existing private
             # store read-only, without allowing a symlink or permissive files.
-            directory = os.path.join(data_folder, "extensions", RealizedPriceExtension.id, "manual-rates")
-            db = os.path.join(directory, "rates.sqlite3")
             outputs = list(wallet.full_utxo)  # all outputs, including locked; never a paginated table
             rates = {}
-            if os.path.lexists(directory):
-                directory_info = os.stat(directory, follow_symlinks=False)
-                if (not stat.S_ISDIR(directory_info.st_mode) or directory_info.st_uid != os.getuid()
-                        or directory_info.st_mode & 0o077):
-                    raise OSError("private rate directory required")
-                if os.path.lexists(db):
-                    info = os.stat(db, follow_symlinks=False)
-                    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                            or info.st_mode & 0o077):
-                        raise OSError("private rate file required")
-                    days = [utc_day(o["blocktime"]) for o in outputs
-                            if o.get("confirmations", 0) > 0 and type(o.get("blocktime")) is int
-                            and o["blocktime"] >= 0]
-                    with sqlite3.connect("file:" + quote(db) + "?mode=ro", uri=True) as conn:
-                        rates = load_manual_rates(conn, "USD", days)
+            try:
+                db = _existing_rate_db(data_folder)
+            except FileNotFoundError:
+                if selected is not None:
+                    raise ValueError("selected history missing")
+            else:
+                days = [utc_day(o["blocktime"]) for o in outputs
+                        if o.get("confirmations", 0) > 0 and type(o.get("blocktime")) is int
+                        and o["blocktime"] >= 0]
+                with sqlite3.connect("file:" + quote(db) + "?mode=ro", uri=True) as conn:
+                    rates = effective_rates(conn, selected, days, "USD")
             result, details = snapshot(wallet_alias, outputs, rates, enabled=True,
                                        network=current_app.specter.chain or "mainnet", currency="USD")
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
@@ -252,6 +274,8 @@ def wallet_view(wallet_alias):
         correction_preview=preview,
         history_preview=history_preview,
         history_convention=CONVENTION,
+        available_series=available_series,
+        selected_series=selected,
         display_enabled=enabled,
         result=result,
         details=details,

@@ -194,6 +194,43 @@ class SpecterIntegrationTests(unittest.TestCase):
                     self.assertEqual(conn.execute("SELECT day,rate FROM history_daily_rates ORDER BY day").fetchall(),
                                      [("2011-01-01", "1"), ("2011-01-03", "3")])
                     self.assertEqual(conn.execute("SELECT count(*) FROM manual_daily_rates").fetchone()[0], 2)
+                from al_munazzim.specterext.realized_price.display_consent import selected_series
+                import json
+                series_choice = json.dumps(["own-archive", "USD", CONVENTION])
+                self.assertIsNone(selected_series(data, admin.id, "demo"))
+                self.assertEqual(client.post(url, data={"action": "select_series", "series": series_choice}).status_code, 302)
+                self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "select_series",
+                                                         "series": "1"}).status_code, 409)
+                self.assertIsNone(selected_series(data, admin.id, "demo"))
+                chosen = client.post(url, data={"csrf_token": csrf, "action": "select_series", "series": series_choice})
+                self.assertEqual(chosen.status_code, 200)
+                self.assertEqual(selected_series(data, admin.id, "demo"), ("own-archive", "USD", CONVENTION))
+                self.assertIsNone(selected_series(data, "another-user", "demo"))
+                self.assertIsNone(selected_series(data, admin.id, "other"))
+                self.assertIn(b'Enable local display preference', client.get(url).data)
+                self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "display", "enabled": "on"}).status_code, 200)
+                from datetime import datetime, timezone
+                day = int(datetime(2011, 1, 1, tzinfo=timezone.utc).timestamp())
+                admin.wallet_manager.wallets["demo"].full_utxo = [
+                    {"txid": "archived", "vout": 0, "amount": 2.0, "confirmations": 1,
+                     "blocktime": day, "locked": True},
+                    {"txid": "gap", "vout": 0, "amount": 1.0, "confirmations": 1,
+                     "blocktime": day + 86400},
+                    {"txid": "pending", "vout": 0, "amount": 1.0, "confirmations": 0},
+                ]
+                self.assertIn(b"2 / 3 confirmed BTC", client.get(url).data)
+                self.assertIn(b"rate unavailable", client.get(url).data)
+                self.assertIn(b"Partial realized value: 2 USD", client.get(url).data)
+                override = client.post(url, data={"csrf_token": csrf, "rates_csv":
+                    "currency,day,rate\nUSD,2011-01-01,10\nUSD,2011-01-02,4\n"})
+                self.assertEqual(override.status_code, 200)
+                self.assertIn(b"Partial realized value: 24 USD", client.get(url).data)
+                self.assertIn(b"3 / 3 confirmed BTC", client.get(url).data)
+                self.assertIn(b"partial weighted rate: 8 USD/BTC", client.get(url).data)
+                self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "select_series",
+                                                         "series": "manual"}).status_code, 200)
+                self.assertIsNone(selected_series(data, admin.id, "demo"))
+                self.assertIn(b"Partial realized value: 24 USD", client.get(url).data)
                 self.assertEqual(client.post("/svc/realized_price/wallet/other/realized-price",
                     data={**fields, "action": "confirm_history", "history_token": token}).status_code, 409)
                 self.assertEqual(client.post(url, data={"csrf_token": csrf,

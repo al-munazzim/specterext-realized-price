@@ -11,9 +11,43 @@ from decimal import Decimal
 from io import StringIO
 import sqlite3
 
-from .manual_store import MAX_ROWS, _currency, _day, _rate
+from .manual_store import MAX_ROWS, _currency, _day, _rate, load_manual_rates
+from .rate_policy import MANUAL_SOURCE
 
 CONVENTION = "UTC calendar-day close (source-declared)"
+
+
+def list_series(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
+    try:
+        return conn.execute("SELECT source,currency,convention FROM history_series "
+                            "ORDER BY source,currency,convention").fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+        return []
+
+
+def effective_rates(conn: sqlite3.Connection, series: tuple[str, str, str] | None,
+                    days: list[str], currency: str) -> dict:
+    """Selected UTC series plus manual-day overrides; never splice another source."""
+    if series is not None and (len(series) != 3 or series[1] != currency or
+                               series[2] != CONVENTION or series not in list_series(conn)):
+        raise ValueError("selected history unavailable or incompatible")
+    rates = {}
+    if series is not None:
+        for day in set(days):
+            day = _day(day)
+            row = conn.execute("SELECT rate FROM history_daily_rates WHERE "
+                               "source=? AND currency=? AND convention=? AND day=?",
+                               (*series, day)).fetchone()
+            if row is not None:
+                rates[(MANUAL_SOURCE, currency, day)] = _rate(row[0])
+    try:
+        rates.update(load_manual_rates(conn, currency, days))
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+    return rates
 
 
 @dataclass(frozen=True)
