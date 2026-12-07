@@ -20,6 +20,8 @@ from .history_import import CONVENTION, preview_history, import_history, list_se
 from .rate_policy import utc_day
 from .wallet_snapshot import snapshot
 from .service import RealizedPriceExtension
+from .account_rates import account_rate_db
+from .manual_store import load_manual_rates
 
 realized_price_endpoint = RealizedPriceExtension.blueprint
 
@@ -56,6 +58,10 @@ def _private_rate_db(data_folder):
     finally:
         os.close(fd)
     return db
+
+
+def _account_db(data_folder, user_id, create=False):
+    return account_rate_db(data_folder, RealizedPriceExtension.id, user_id, create=create)
 
 
 @realized_price_endpoint.route("/wallet/<wallet_alias>/realized-price", methods=["GET", "POST"])
@@ -146,7 +152,7 @@ def wallet_view(wallet_alias):
             message, status = "Correction request too large.", 413
         else:
             try:
-                db = _existing_rate_db(data_folder)
+                db = _account_db(data_folder, user_id)
                 signer = URLSafeTimedSerializer(current_app.secret_key, salt="realized-manual-correction-v1")
                 if request.form["action"] == "preview_correction":
                     day = _day(request.form["day"])
@@ -180,6 +186,8 @@ def wallet_view(wallet_alias):
                     message = "Manual rate corrected and audit entry saved."
             except (BadSignature, SignatureExpired, KeyError, ValueError, TypeError):
                 message, status = "Correction unavailable or stale; preview again. No rate changed.", 409
+            except FileNotFoundError:
+                message, status = "No manual rate for this account; import one before correcting.", 409
             except (OSError, sqlite3.Error):
                 message, status = "Local rate correction unavailable.", 500
     elif request.method == "POST" and request.form.get("action", "import") == "import":
@@ -193,21 +201,7 @@ def wallet_view(wallet_alias):
                     raise ValueError("empty CSV")
                 # Store rates without wallet identifiers. Restrict both directory
                 # and SQLite file; do not follow a symlink or reuse a public file.
-                root = os.path.join(current_app.specter.data_folder, "extensions", RealizedPriceExtension.id)
-                directory = os.path.join(root, "manual-rates")
-                os.makedirs(directory, mode=0o700, exist_ok=True)
-                info = os.stat(directory, follow_symlinks=False)
-                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-                    raise OSError("private rate directory required")
-                db = os.path.join(directory, "rates.sqlite3")
-                flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-                fd = os.open(db, flags, 0o600)
-                try:
-                    info = os.fstat(fd)
-                    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-                        raise OSError("private rate file required")
-                finally:
-                    os.close(fd)
+                db = _account_db(data_folder, user_id, create=True)
                 # The CSV library supports explicit replacements, but this form
                 # has no preview/confirmation. Refuse changes to existing days.
                 rates = parse_manual_csv(text)
@@ -250,17 +244,28 @@ def wallet_view(wallet_alias):
             # store read-only, without allowing a symlink or permissive files.
             outputs = list(wallet.full_utxo)  # all outputs, including locked; never a paginated table
             rates = {}
+            days = [utc_day(o["blocktime"]) for o in outputs
+                    if o.get("confirmations", 0) > 0 and type(o.get("blocktime")) is int
+                    and o["blocktime"] >= 0]
             try:
                 db = _existing_rate_db(data_folder)
             except FileNotFoundError:
                 if selected is not None:
                     raise ValueError("selected history missing")
             else:
-                days = [utc_day(o["blocktime"]) for o in outputs
-                        if o.get("confirmations", 0) > 0 and type(o.get("blocktime")) is int
-                        and o["blocktime"] >= 0]
                 with sqlite3.connect("file:" + quote(db) + "?mode=ro", uri=True) as conn:
-                    rates = effective_rates(conn, selected, days, "USD")
+                    rates = effective_rates(conn, selected, days, "USD", include_manual=False)
+            try:
+                manual_db = _account_db(data_folder, user_id)
+            except FileNotFoundError:
+                pass
+            else:
+                with sqlite3.connect("file:" + quote(manual_db) + "?mode=ro", uri=True) as conn:
+                    try:
+                        rates.update(load_manual_rates(conn, "USD", days))
+                    except sqlite3.OperationalError as exc:
+                        if "no such table" not in str(exc):
+                            raise
             result, details = snapshot(wallet_alias, outputs, rates, enabled=True,
                                        network=current_app.specter.chain or "mainnet", currency="USD")
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):

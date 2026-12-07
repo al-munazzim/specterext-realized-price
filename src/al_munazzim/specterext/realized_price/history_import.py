@@ -28,7 +28,7 @@ def list_series(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
 
 
 def effective_rates(conn: sqlite3.Connection, series: tuple[str, str, str] | None,
-                    days: list[str], currency: str) -> dict:
+                    days: list[str], currency: str, include_manual: bool = True) -> dict:
     """Selected UTC series plus manual-day overrides; never splice another source."""
     if series is not None and (len(series) != 3 or series[1] != currency or
                                series[2] != CONVENTION or series not in list_series(conn)):
@@ -42,11 +42,12 @@ def effective_rates(conn: sqlite3.Connection, series: tuple[str, str, str] | Non
                                (*series, day)).fetchone()
             if row is not None:
                 rates[(MANUAL_SOURCE, currency, day)] = _rate(row[0])
-    try:
-        rates.update(load_manual_rates(conn, currency, days))
-    except sqlite3.OperationalError as exc:
-        if "no such table" not in str(exc):
-            raise
+    if include_manual:
+        try:
+            rates.update(load_manual_rates(conn, currency, days))
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc):
+                raise
     return rates
 
 

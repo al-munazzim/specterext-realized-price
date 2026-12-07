@@ -84,7 +84,7 @@
         <button type="submit">Import local rates</button>
     </form>
     <h3>Correct an existing offline USD rate</h3>
-    <p>Manual UTC-day rates are shared by all wallets and users on this Specter instance. Any user with access to a wallet can edit them; use separate instances if editorial isolation is required. Corrections are retained in a local audit trail. No network request is made.</p>
+    <p>Manual UTC-day rates belong to this Specter account across its wallets. Other Specter accounts cannot read or change them through this tab; each account's corrections retain a local audit trail. The imported base history is shared. No network request is made.</p>
     <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="action" value="preview_correction">
