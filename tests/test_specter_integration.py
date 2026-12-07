@@ -235,6 +235,70 @@ class SpecterIntegrationTests(unittest.TestCase):
                     data={**fields, "action": "confirm_history", "history_token": token}).status_code, 409)
                 self.assertEqual(client.post(url, data={"csrf_token": csrf,
                                                     "rates_csv": "x" * (1024 * 1024)}).status_code, 413)
+                # Provider permission never follows display/import selection and
+                # only a CSRF-authenticated, explicit calendar POST can fetch.
+                from unittest.mock import patch
+                from al_munazzim.specterext.realized_price.display_consent import provider_enabled
+                from al_munazzim.specterext.realized_price.bitstamp_series import missing_days
+                self.assertFalse(provider_enabled(data, admin.id, "demo"))
+                with patch("al_munazzim.specterext.realized_price.controller.fetch_missing") as fetch:
+                    self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "refresh_bitstamp",
+                        "first_day": "2024-01-01", "last_day": "2024-01-02"}).status_code, 400)
+                    self.assertEqual(client.post(url, data={"action": "provider_consent", "enabled": "on"}).status_code, 302)
+                    self.assertFalse(provider_enabled(data, admin.id, "demo"))
+                    self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "provider_consent",
+                        "enabled": "on"}).status_code, 200)
+                    self.assertTrue(provider_enabled(data, admin.id, "demo"))
+                    self.assertFalse(provider_enabled(data, admin.id, "other"))
+                    self.assertFalse(provider_enabled(data, "another-user", "demo"))
+                    self.assertIn(b"Request missing Bitstamp candles", client.get(url).data)
+                    self.assertEqual(client.post(url, data={"action": "refresh_bitstamp",
+                        "first_day": "2024-01-01", "last_day": "2024-01-02"}).status_code, 302)
+                    self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "refresh_bitstamp",
+                        "first_day": "2024-01-02", "last_day": "2024-01-01"}).status_code, 400)
+                    fetch.assert_not_called()
+                    fetch.return_value = ("2024-01-02",)
+                    response = client.post(url, data={"csrf_token": csrf, "action": "refresh_bitstamp",
+                        "first_day": "2024-01-01", "last_day": "2024-01-02"})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertIn(b"1 still unavailable", response.data)
+                    self.assertEqual(fetch.call_args.args[1:3], ("2024-01-01", "2024-01-02"))
+                    self.assertTrue(fetch.call_args.kwargs["network_consent"])
+                    self.assertEqual(missing_days(sqlite3.connect(Path(data) /
+                        "extensions/realized_price/manual-rates/rates.sqlite3"), "2024-01-01", "2024-01-02"),
+                        ("2024-01-01", "2024-01-02"))
+                    self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "provider_consent",
+                        "enabled": "off"}).status_code, 200)
+                    self.assertFalse(provider_enabled(data, admin.id, "demo"))
+                    self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "refresh_bitstamp",
+                        "first_day": "2024-01-01", "last_day": "2024-01-02"}).status_code, 400)
+                    self.assertEqual(fetch.call_count, 1)
+                # Exercise the real transport through the route without egress.
+                from datetime import datetime, timezone
+                from unittest.mock import Mock
+                from al_munazzim.specterext.realized_price.bitstamp_series import SOURCE
+                day = "2024-01-03"
+                stamp = str(int(datetime.fromisoformat(day).replace(tzinfo=timezone.utc).timestamp()))
+                reply = Mock()
+                reply.json.return_value = {"data": {"ohlc": [{"timestamp": stamp, "close": "123.45"}]}}
+                session = Mock(proxies={})
+                session.get.return_value = reply
+                with patch.object(app.specter, "requests_session", return_value=session):
+                    client.post(url, data={"csrf_token": csrf, "action": "provider_consent", "enabled": "on"})
+                    actual = client.post(url, data={"csrf_token": csrf, "action": "refresh_bitstamp",
+                        "first_day": day, "last_day": day})
+                    self.assertEqual(actual.status_code, 200)
+                    self.assertEqual(session.get.call_count, 1)
+                    self.assertEqual(session.get.call_args.args,
+                        ("https://www.bitstamp.net/api/v2/ohlc/btcusd/",))
+                    self.assertEqual(set(session.get.call_args.kwargs["params"]),
+                        {"step", "limit", "start", "end", "exclude_current_candle"})
+                with sqlite3.connect(Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3") as conn:
+                    self.assertEqual(conn.execute("SELECT source,day,close FROM bitstamp_daily_candles").fetchall(),
+                                     [(SOURCE, day, "123.45")])
+                session.get.reset_mock()
+                self.assertEqual(client.get(url).status_code, 200)
+                session.get.assert_not_called()
 
 
 if __name__ == "__main__":

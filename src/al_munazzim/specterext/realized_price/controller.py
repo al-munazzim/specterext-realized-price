@@ -16,6 +16,10 @@ from cryptoadvance.specter.services import callbacks
 
 from .manual_store import import_manual_csv, parse_manual_csv, correct_manual_rate, _day, _rate
 from .display_consent import display_enabled, set_display_enabled, selected_series, set_selected_series
+from .display_consent import provider_enabled, set_provider_enabled
+from .bitstamp_series import _date as provider_day, missing_days
+from .bitstamp_transport import fetch_missing
+from datetime import datetime, timezone
 from .history_import import CONVENTION, preview_history, import_history, list_series, effective_rates
 from .rate_policy import utc_day
 from .wallet_snapshot import snapshot
@@ -130,6 +134,50 @@ def wallet_view(wallet_alias):
                 message = "Display preference saved. Offline rates only."
             except (OSError, sqlite3.Error):
                 message, status = "Display preference unavailable.", 500
+    elif request.method == "POST" and request.form.get("action") == "provider_consent":
+        value = request.form.get("enabled")
+        if value not in ("on", "off"):
+            message, status = "Invalid provider permission.", 400
+        else:
+            try:
+                set_provider_enabled(data_folder, user_id, wallet_alias, value == "on")
+                message = "Bitstamp network permission saved; no request made."
+            except (OSError, sqlite3.Error):
+                message, status = "Provider permission unavailable.", 500
+    elif request.method == "POST" and request.form.get("action") == "refresh_bitstamp":
+        # Wallet alias is authorization scope only; bounds come solely from this
+        # explicit calendar form, never the wallet or imported UTC-close series.
+        try:
+            if request.content_length is None or request.content_length > 4096:
+                raise ValueError("request too large")
+            if not provider_enabled(data_folder, user_id, wallet_alias):
+                raise PermissionError("provider permission missing")
+            first, last = request.form["first_day"], request.form["last_day"]
+            if ((provider_day(last) - provider_day(first)).days not in range(1001)
+                    or provider_day(last) >= datetime.now(timezone.utc).date()):
+                raise ValueError("invalid or incomplete day span")
+            db = _private_rate_db(data_folder)
+            with sqlite3.connect(db) as conn:
+                gaps = missing_days(conn, first, last)
+                if gaps:
+                    specter = current_app.specter
+                    tor_required = bool(specter.only_tor)
+                    session = specter.requests_session(force_tor=tor_required)
+                    try:
+                        remaining = fetch_missing(conn, first, last, network_consent=True,
+                                                  session=session, tor_required=tor_required)
+                    finally:
+                        session.close()
+                else:
+                    remaining = ()
+            message = (f"Bitstamp refresh complete for {first}–{last}: "
+                       f"{len(gaps) - len(remaining)} days added; {len(remaining)} still unavailable. "
+                       "Provider series is separate and not selected for valuation.")
+        except (ValueError, KeyError, PermissionError):
+            message, status = "Invalid span or provider permission missing; no request made.", 400
+        except Exception:
+            # Do not expose HTTP exceptions, URLs or proxy credentials to the view.
+            message, status = "Provider unavailable; no new candles committed.", 503
     elif request.method == "POST" and request.form.get("action") == "select_series":
         choice = request.form.get("series", "")
         try:
@@ -233,9 +281,11 @@ def wallet_view(wallet_alias):
     try:
         enabled = display_enabled(data_folder, user_id, wallet_alias)
         selected = selected_series(data_folder, user_id, wallet_alias)
+        provider_consent = provider_enabled(data_folder, user_id, wallet_alias)
     except (OSError, sqlite3.Error):
         enabled = False
         selected = None
+        provider_consent = False
         message, status = "Display preference unavailable.", 500
     result, details = None, []
     if enabled and status == 200:
@@ -282,6 +332,7 @@ def wallet_view(wallet_alias):
         available_series=available_series,
         selected_series=selected,
         display_enabled=enabled,
+        provider_enabled=provider_consent,
         result=result,
         details=details,
         ext_wallettabs=current_app.specter.service_manager.execute_ext_callbacks(

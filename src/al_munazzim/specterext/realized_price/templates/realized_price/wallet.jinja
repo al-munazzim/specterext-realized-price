@@ -3,13 +3,29 @@
 {% block content %}
 <div class="card" style="padding: 20px; margin: 20px auto; max-width: 700px;">
     <h2>Realized Price (preview)</h2>
-    <p>Offline manual UTC-day rates and selected imported history (USD). No price requests are made and no wallet identifiers are sent to a provider. No bundled dataset or automatic provider updates.</p>
+    <p>Offline manual UTC-day rates and selected imported history (USD). Viewing this tab makes no price requests; no wallet identifiers are sent to a provider. No bundled dataset or automatic provider updates.</p>
     <p>Display preference for this user and wallet (off by default). It does not enable provider access.</p>
     <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="action" value="display">
         <button type="submit" name="enabled" value="{{ 'off' if display_enabled else 'on' }}">{{ 'Disable' if display_enabled else 'Enable' }} local display preference</button>
     </form>
+    <h3>Optional Bitstamp historical candles (separate series)</h3>
+    <p>Independent network permission for this account and wallet, off by default. Allowing permission alone makes no request. A manual refresh calls <code>www.bitstamp.net</code> for BTC/USD daily OHLC closes over only the calendar span you enter (up to 1001 days, ending before today); it fills interior gaps, too. The request discloses your IP (unless Specter only-Tor is enabled) and requested calendar range, but no wallet identifier, UTXO or wallet-derived date. Verify Bitstamp's terms and licensing before opting in. The Bitstamp observation boundary has not been established as equivalent to imported UTC closes: candles remain in a separate ledger and are NOT used for wallet valuation. Failed requests do not save partial results. Revoke permission to prevent future refreshes.</p>
+    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="provider_consent">
+        <button type="submit" name="enabled" value="{{ 'off' if provider_enabled else 'on' }}">{{ 'Revoke Bitstamp network permission' if provider_enabled else 'Allow Bitstamp network permission (no request)' }}</button>
+    </form>
+    {% if provider_enabled %}
+    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="refresh_bitstamp">
+        <label for="provider_first">First calendar day (inclusive)</label><input id="provider_first" name="first_day" type="date" required>
+        <label for="provider_last">Last completed calendar day (inclusive)</label><input id="provider_last" name="last_day" type="date" required>
+        <button type="submit">Request missing Bitstamp candles for this span</button>
+    </form>
+    {% endif %}
     <h3>Choose valuation series (this user and wallet)</h3>
     <p>Manual UTC-day rates take precedence on matching days. Other sources are never spliced. The choice does not enable display or network access. Only USD UTC calendar-day close series are supported for valuation.</p>
     <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
