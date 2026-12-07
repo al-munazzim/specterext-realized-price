@@ -28,6 +28,38 @@
         {% endfor %}</tbody>
     </table>
     {% endif %}
+    <h3>Stage full daily history (offline)</h3>
+    <p>Download and convert a complete available daily BTC price history yourself; this extension ships no rates. Paste UTF-8 CSV with header <code>day,currency,rate</code> (up to 8 MiB), one currency and one rate per day. Declare the original source, its dataset/version or URL, licensing terms and confirm that its observation is a UTC calendar-day close. A local-time close must not be relabeled UTC. Missing days are reported, not filled. Import is independent of wallet dates and does not enable display or network access. The staged series is not yet used by wallet valuations; manual USD rates remain separate.</p>
+    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="preview_history">
+        <label for="history_source">Source identifier</label><input id="history_source" name="history_source" required maxlength="1000">
+        <label for="history_provenance">Source URL / version / provenance</label><input id="history_provenance" name="history_provenance" required maxlength="1000">
+        <label for="history_license">Source license / redistribution restrictions</label><input id="history_license" name="history_license" required maxlength="1000">
+        <label for="history_convention">Observation definition</label>
+        <select id="history_convention" name="history_convention"><option value="{{ history_convention }}">{{ history_convention }}</option></select>
+        <label for="history_csv">Complete daily history CSV</label><textarea id="history_csv" name="history_csv" rows="6" required></textarea>
+        <button type="submit">Preview full history (no write)</button>
+    </form>
+    {% if history_preview %}
+    {% set h = history_preview.report %}
+    <p>Source: {{ h.source }}; provenance: {{ history_preview.provenance }}; license: {{ history_preview.license }};
+       currency: {{ h.currency }}; observation: {{ h.convention }};
+       range: {{ h.first_day }} – {{ h.last_day }}; rows: {{ h.rows }}; missing days: {{ h.gaps|length }}.</p>
+    {% if h.gaps %}<details><summary>Show all missing days</summary><p>{{ h.gaps|join(', ') }}</p></details>{% endif %}
+    <p>Review source, date range, observation boundary and gaps. No wallet-date filtering or network access is performed.</p>
+    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="confirm_history">
+        <input type="hidden" name="history_token" value="{{ history_preview.token }}">
+        <input type="hidden" name="history_source" value="{{ history_preview.source }}">
+        <input type="hidden" name="history_provenance" value="{{ history_preview.provenance }}">
+        <input type="hidden" name="history_license" value="{{ history_preview.license }}">
+        <input type="hidden" name="history_convention" value="{{ history_preview.convention }}">
+        <textarea name="history_csv" hidden>{{ history_preview.csv }}</textarea>
+        <button type="submit">Confirm offline import of this series</button>
+    </form>
+    {% endif %}
     <h3>Import offline daily rates</h3>
     <p>Paste CSV with header <code>currency,day,rate</code>. Dates are UTC block days; rates are fiat per BTC. Importing does not enable display or request network prices.</p>
     {% if import_message %}<p role="status">{{ import_message }}</p>{% endif %}

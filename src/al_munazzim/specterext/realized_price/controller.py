@@ -1,6 +1,7 @@
 """Authenticated wallet shell and local, manual-only rate import."""
 
 import os
+import hashlib
 import secrets
 import sqlite3
 import stat
@@ -15,6 +16,7 @@ from cryptoadvance.specter.services import callbacks
 from .manual_store import import_manual_csv, parse_manual_csv, correct_manual_rate, _day, _rate
 from .display_consent import display_enabled, set_display_enabled
 from .manual_store import load_manual_rates
+from .history_import import CONVENTION, preview_history, import_history
 from .rate_policy import utc_day
 from .wallet_snapshot import snapshot
 from .service import RealizedPriceExtension
@@ -39,6 +41,23 @@ def _existing_rate_db(data_folder):
     return db
 
 
+def _private_rate_db(data_folder):
+    directory = os.path.join(data_folder, "extensions", RealizedPriceExtension.id, "manual-rates")
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    info = os.stat(directory, follow_symlinks=False)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise OSError("private rate directory required")
+    db = os.path.join(directory, "rates.sqlite3")
+    fd = os.open(db, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise OSError("private rate file required")
+    finally:
+        os.close(fd)
+    return db
+
+
 @realized_price_endpoint.route("/wallet/<wallet_alias>/realized-price", methods=["GET", "POST"])
 @login_required
 def wallet_view(wallet_alias):
@@ -47,10 +66,46 @@ def wallet_view(wallet_alias):
     if not any(w and w.alias == wallet_alias for w in manager.wallets.values()):
         return "", 404
     wallet = manager.get_by_alias(wallet_alias)
-    message, status, preview = None, 200, None
+    message, status, preview, history_preview = None, 200, None, None
     user_id = str(current_user.id)
     data_folder = current_app.specter.data_folder
-    if request.method == "POST" and request.form.get("action") == "display":
+    if request.method == "POST" and request.form.get("action") in ("preview_history", "confirm_history"):
+        if request.content_length is None or request.content_length > 9 * 1024 * 1024:
+            message, status = "History request too large (maximum 8 MiB CSV).", 413
+        else:
+            try:
+                text = request.form["history_csv"]
+                source = request.form["history_source"].strip()
+                provenance = request.form["history_provenance"].strip()
+                license_note = request.form["history_license"].strip()
+                convention = request.form["history_convention"]
+                report = preview_history(text, source, provenance, license_note, convention)
+                signer = URLSafeTimedSerializer(current_app.secret_key, salt="realized-history-v1")
+                digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+                if request.form["action"] == "preview_history":
+                    token = signer.dumps([user_id, wallet_alias, source, provenance, license_note,
+                                          convention, digest, secrets.token_urlsafe(24)])
+                    history_preview = {"report": report, "csv": text, "source": source,
+                                       "provenance": provenance, "license": license_note,
+                                       "convention": convention, "token": token}
+                    message = "Review the entire series before confirming. Nothing imported yet."
+                else:
+                    payload = signer.loads(request.form["history_token"], max_age=600)
+                    if not isinstance(payload, list) or len(payload) != 8 or payload[:7] != [
+                            user_id, wallet_alias, source, provenance, license_note, convention, digest]:
+                        raise ValueError("stale or changed history preview")
+                    db = _private_rate_db(data_folder)
+                    with sqlite3.connect(db) as conn:
+                        conn.execute("BEGIN IMMEDIATE")
+                        conn.execute("CREATE TABLE IF NOT EXISTS history_confirmations (nonce TEXT PRIMARY KEY)")
+                        conn.execute("INSERT INTO history_confirmations(nonce) VALUES (?)", (payload[7],))
+                        import_history(conn, text, source, provenance, license_note, convention)
+                    message = f"Imported {report.rows} historical days as a separate offline series. Display and network consent unchanged."
+            except (BadSignature, SignatureExpired, KeyError, ValueError, UnicodeError, TypeError, sqlite3.IntegrityError):
+                message, status = "Invalid, changed or previously imported history; no series imported. Preview again.", 409
+            except (OSError, sqlite3.Error):
+                message, status = "Local history import unavailable.", 500
+    elif request.method == "POST" and request.form.get("action") == "display":
         value = request.form.get("enabled")
         if value not in ("on", "off"):
             message, status = "Invalid display preference.", 400
@@ -195,6 +250,8 @@ def wallet_view(wallet_alias):
         wallet_alias=wallet_alias,
         import_message=message,
         correction_preview=preview,
+        history_preview=history_preview,
+        history_convention=CONVENTION,
         display_enabled=enabled,
         result=result,
         details=details,
