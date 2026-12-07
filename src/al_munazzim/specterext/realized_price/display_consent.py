@@ -59,3 +59,39 @@ def set_display_enabled(data_folder, user_id, wallet_alias, enabled):
         conn.execute("INSERT INTO display_consent (user_id, wallet_alias, enabled) VALUES (?, ?, ?) "
                      "ON CONFLICT(user_id, wallet_alias) DO UPDATE SET enabled=excluded.enabled",
                      (str(user_id), wallet_alias, int(enabled)))
+
+
+def selected_series(data_folder, user_id, wallet_alias):
+    """None means manual-only; selection is independent of display consent."""
+    path = _database(data_folder, False)
+    if path is None:
+        return None
+    with sqlite3.connect("file:" + path + "?mode=ro", uri=True) as conn:
+        try:
+            row = conn.execute(
+                "SELECT source,currency,convention FROM selected_history "
+                "WHERE user_id=? AND wallet_alias=?", (str(user_id), wallet_alias),
+            ).fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc):
+                raise
+            return None
+    return tuple(row) if row else None
+
+
+def set_selected_series(data_folder, user_id, wallet_alias, series):
+    path = _database(data_folder, True)
+    assert path is not None
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS selected_history ("
+                     "user_id TEXT NOT NULL, wallet_alias TEXT NOT NULL, "
+                     "source TEXT NOT NULL, currency TEXT NOT NULL, convention TEXT NOT NULL, "
+                     "PRIMARY KEY(user_id,wallet_alias))")
+        if series is None:
+            conn.execute("DELETE FROM selected_history WHERE user_id=? AND wallet_alias=?",
+                         (str(user_id), wallet_alias))
+        else:
+            conn.execute("INSERT INTO selected_history VALUES (?,?,?,?,?) "
+                         "ON CONFLICT(user_id,wallet_alias) DO UPDATE SET "
+                         "source=excluded.source,currency=excluded.currency,convention=excluded.convention",
+                         (str(user_id), wallet_alias, *series))

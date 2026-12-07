@@ -3,12 +3,25 @@
 {% block content %}
 <div class="card" style="padding: 20px; margin: 20px auto; max-width: 700px;">
     <h2>Realized Price (preview)</h2>
-    <p>Offline manual UTC-day rates only (USD). No price requests are made and no wallet identifiers are sent to a provider. No bundled dataset or automatic provider updates.</p>
+    <p>Offline manual UTC-day rates and selected imported history (USD). No price requests are made and no wallet identifiers are sent to a provider. No bundled dataset or automatic provider updates.</p>
     <p>Display preference for this user and wallet (off by default). It does not enable provider access.</p>
     <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="action" value="display">
         <button type="submit" name="enabled" value="{{ 'off' if display_enabled else 'on' }}">{{ 'Disable' if display_enabled else 'Enable' }} local display preference</button>
+    </form>
+    <h3>Choose valuation series (this user and wallet)</h3>
+    <p>Manual UTC-day rates take precedence on matching days. Other sources are never spliced. The choice does not enable display or network access. Only USD UTC calendar-day close series are supported for valuation.</p>
+    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="select_series">
+        <select name="series" aria-label="Valuation series">
+            <option value="manual" {% if selected_series is none %}selected{% endif %}>Manual-only USD</option>
+            {% for source, currency, convention in available_series %}
+            <option value="{{ [source, currency, convention]|tojson|forceescape }}" {% if selected_series == (source, currency, convention) %}selected{% endif %}>{{ source }} — {{ currency }} — {{ convention }}</option>
+            {% endfor %}
+        </select>
+        <button type="submit">Select offline series</button>
     </form>
     {% if result %}
     <h3>Wallet realized price — USD per BTC</h3>
@@ -29,7 +42,7 @@
     </table>
     {% endif %}
     <h3>Stage full daily history (offline)</h3>
-    <p>Download and convert a complete available daily BTC price history yourself; this extension ships no rates. Paste UTF-8 CSV with header <code>day,currency,rate</code> (up to 8 MiB), one currency and one rate per day. Declare the original source, its dataset/version or URL, licensing terms and confirm that its observation is a UTC calendar-day close. A local-time close must not be relabeled UTC. Missing days are reported, not filled. Import is independent of wallet dates and does not enable display or network access. The staged series is not yet used by wallet valuations; manual USD rates remain separate.</p>
+    <p>Download and convert a complete available daily BTC price history yourself; this extension ships no rates. Paste UTF-8 CSV with header <code>day,currency,rate</code> (up to 8 MiB), one currency and one rate per day. Declare the original source, its dataset/version or URL, licensing terms and confirm that its observation is a UTC calendar-day close. A local-time close must not be relabeled UTC. Missing days are reported, not filled. Import is independent of wallet dates and does not enable display or network access. Select an imported USD series above to use it for wallet valuation; manual rates override matching days.</p>
     <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="action" value="preview_history">
