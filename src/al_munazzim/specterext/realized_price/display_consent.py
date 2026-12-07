@@ -95,3 +95,34 @@ def set_selected_series(data_folder, user_id, wallet_alias, series):
                          "ON CONFLICT(user_id,wallet_alias) DO UPDATE SET "
                          "source=excluded.source,currency=excluded.currency,convention=excluded.convention",
                          (str(user_id), wallet_alias, *series))
+
+
+def provider_enabled(data_folder, user_id, wallet_alias):
+    """Independent, off-by-default Bitstamp egress permission."""
+    path = _database(data_folder, False)
+    if path is None:
+        return False
+    with sqlite3.connect("file:" + path + "?mode=ro", uri=True) as conn:
+        try:
+            row = conn.execute(
+                "SELECT enabled FROM provider_consent WHERE user_id=? AND wallet_alias=?",
+                (str(user_id), wallet_alias),
+            ).fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc):
+                raise
+            return False
+    return bool(row and row[0])
+
+
+def set_provider_enabled(data_folder, user_id, wallet_alias, enabled):
+    path = _database(data_folder, True)
+    assert path is not None
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS provider_consent ("
+                     "user_id TEXT NOT NULL, wallet_alias TEXT NOT NULL, "
+                     "enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)), "
+                     "PRIMARY KEY(user_id, wallet_alias))")
+        conn.execute("INSERT INTO provider_consent VALUES (?,?,?) "
+                     "ON CONFLICT(user_id,wallet_alias) DO UPDATE SET enabled=excluded.enabled",
+                     (str(user_id), wallet_alias, int(enabled)))
