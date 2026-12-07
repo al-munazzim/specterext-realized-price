@@ -58,7 +58,8 @@ class SpecterIntegrationTests(unittest.TestCase):
                 self.assertIn(b'Enable local display preference', response.data)
                 self.assertEqual(client.get("/svc/realized_price/wallet/foreign/realized-price").status_code, 404)
                 self.assertEqual(client.post(url, data={"rates_csv": "currency,day,rate\nUSD,2024-01-01,42\n"}).status_code, 302)
-                self.assertFalse((Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3").exists())
+                from al_munazzim.specterext.realized_price.account_rates import account_rate_db
+                self.assertFalse((Path(data) / "extensions/realized_price/account-rates").exists())
                 match = re.search(rb'name="csrf_token" value="([^"]+)"', response.data)
                 self.assertIsNotNone(match)
                 csrf = match.group(1).decode()
@@ -102,7 +103,7 @@ class SpecterIntegrationTests(unittest.TestCase):
                 self.assertTrue(display_enabled(data, admin.id, "demo"))
                 self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "display", "enabled": "off"}).status_code, 200)
                 self.assertIn(b'Enable local display preference', client.get(url).data)
-                db = Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3"
+                db = Path(account_rate_db(data, "realized_price", str(admin.id)))
                 self.assertEqual(db.stat().st_mode & 0o077, 0)
                 self.assertEqual(db.parent.stat().st_mode & 0o077, 0)
                 with sqlite3.connect(db) as conn:
@@ -172,8 +173,7 @@ class SpecterIntegrationTests(unittest.TestCase):
                 self.assertEqual(client.post(url, data={**fields, "action": "preview_history"},
                                              follow_redirects=False).status_code, 200)
                 self.assertEqual(client.post(url, data={**fields, "action": "confirm_history"}).status_code, 409)
-                with sqlite3.connect(db) as conn:
-                    self.assertFalse(conn.execute("SELECT 1 FROM sqlite_master WHERE name='history_series'").fetchone())
+                self.assertFalse((Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3").exists())
                 history_view = client.post(url, data={**fields, "action": "preview_history"})
                 self.assertIn(b"2011-01-02", history_view.data)
                 self.assertIn(b"missing days: 1", history_view.data)
@@ -183,16 +183,16 @@ class SpecterIntegrationTests(unittest.TestCase):
                 token = history_match.group(1).decode()
                 self.assertEqual(client.post(url, data={**fields, "action": "confirm_history",
                                                          "history_token": token, "history_csv": history + "2011-01-04,USD,4\n"}).status_code, 409)
-                with sqlite3.connect(db) as conn:
-                    self.assertFalse(conn.execute("SELECT 1 FROM sqlite_master WHERE name='history_series'").fetchone())
+                self.assertFalse((Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3").exists())
                 done = client.post(url, data={**fields, "action": "confirm_history", "history_token": token})
                 self.assertEqual(done.status_code, 200)
                 self.assertIn(b"Imported 2 historical days", done.data)
                 self.assertEqual(client.post(url, data={**fields, "action": "confirm_history",
                                                          "history_token": token}).status_code, 409)
-                with sqlite3.connect(db) as conn:
+                with sqlite3.connect(Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3") as conn:
                     self.assertEqual(conn.execute("SELECT day,rate FROM history_daily_rates ORDER BY day").fetchall(),
                                      [("2011-01-01", "1"), ("2011-01-03", "3")])
+                with sqlite3.connect(db) as conn:
                     self.assertEqual(conn.execute("SELECT count(*) FROM manual_daily_rates").fetchone()[0], 2)
                 from al_munazzim.specterext.realized_price.display_consent import selected_series
                 import json
