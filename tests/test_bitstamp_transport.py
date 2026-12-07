@@ -57,6 +57,8 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(fetch_missing(self.conn, "2024-01-01", "2024-01-01",
                          network_consent=True, session=self.session, tor_required=True,
                          now=self.now), ())
+        self.assertEqual(self.session.get.call_args.kwargs["proxies"],
+                         {"https": "socks5h://127.0.0.1:9050"})
 
     def test_interior_gaps_and_wallet_free_params(self):
         store_candles(self.conn, {"2024-01-02": "40000", "2024-01-04": "44000"})

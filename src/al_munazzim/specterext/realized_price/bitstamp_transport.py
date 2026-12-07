@@ -39,6 +39,7 @@ def fetch_missing(conn, first: str, last: str, *, network_consent: bool,
         raise ValueError("injected Specter HTTP session required")
     if not isinstance(tor_required, bool):
         raise ValueError("explicit Tor policy required")
+    proxy = None
     if tor_required:
         proxy = (getattr(session, "proxies", None) or {}).get("https", "")
         parsed = urlparse(proxy)
@@ -54,9 +55,12 @@ def fetch_missing(conn, first: str, last: str, *, network_consent: bool,
             sleep(0.25)
         start = int(datetime.fromisoformat(page[0]).replace(tzinfo=timezone.utc).timestamp())
         end = int(datetime.fromisoformat(page[-1]).replace(tzinfo=timezone.utc).timestamp())
+        # requests' environment HTTPS_PROXY can override session.proxies.
+        # Pin the checked proxy on the request so Tor-required never leaks direct.
+        kwargs = {"proxies": {"https": proxy}} if tor_required else {}
         response = session.get(URL, params={"step": 86400, "limit": len(page),
                                             "start": start, "end": end,
-                                            "exclude_current_candle": "true"}, timeout=15)
+                                            "exclude_current_candle": "true"}, timeout=15, **kwargs)
         response.raise_for_status()  # includes 429 and 5xx; no partial writes
         payload = response.json()
         if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
