@@ -246,19 +246,19 @@ def wallet_view(wallet_alias):
                         raise ValueError("invalid confirmation")
                     _, _, day, old, proposed, base, note, nonce = payload
                     day = provider_day(day).isoformat()
-                    try:
-                        db = _existing_rate_db(data_folder)
-                    except FileNotFoundError:
-                        current_base = None
-                    else:
-                        with sqlite3.connect("file:" + quote(db) + "?mode=ro", uri=True) as conn:
-                            current_base = load_candles(conn, [day]).get(("manual", "USD", day))
-                    if current_base != (Decimal(base) if base is not None else None):
-                        raise ValueError("provider candle changed since preview")
-                    account_db = _account_db(data_folder, user_id, create=True)
-                    with sqlite3.connect(account_db) as conn:
-                        conn.execute("BEGIN IMMEDIATE")
-                        correct_bitstamp(conn, day, old, proposed, base, user_id, note, nonce)
+                    # A provider writer must not insert a candle between this check
+                    # and the account commit. Create an empty private ledger when
+                    # missing so the same SQLite write lock protects that case.
+                    db = _private_rate_db(data_folder)
+                    with sqlite3.connect(db) as provider_conn:
+                        provider_conn.execute("BEGIN IMMEDIATE")
+                        current_base = load_candles(provider_conn, [day]).get(("manual", "USD", day))
+                        if current_base != (Decimal(base) if base is not None else None):
+                            raise ValueError("provider candle changed since preview")
+                        account_db = _account_db(data_folder, user_id, create=True)
+                        with sqlite3.connect(account_db) as conn:
+                            conn.execute("BEGIN IMMEDIATE")
+                            correct_bitstamp(conn, day, old, proposed, base, user_id, note, nonce)
                     message = "Bitstamp-only offline correction saved with audit; no network request."
             except (BadSignature, SignatureExpired, KeyError, ValueError, TypeError, sqlite3.IntegrityError):
                 message, status = "Bitstamp correction unavailable or stale; preview again.", 409

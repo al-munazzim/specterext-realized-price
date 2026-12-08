@@ -63,6 +63,58 @@ class SpecterIntegrationTests(unittest.TestCase):
                 match = re.search(rb'name="csrf_token" value="([^"]+)"', response.data)
                 self.assertIsNotNone(match)
                 csrf = match.group(1).decode()
+                # Regression: no provider DB at preview time. A competing writer
+                # injected exactly during confirmation must wait for the account
+                # audit commit; a candle present before confirmation is stale.
+                from unittest.mock import patch
+                from al_munazzim.specterext.realized_price.bitstamp_corrections import correction
+                from al_munazzim.specterext.realized_price.bitstamp_series import store_candles
+                provider_db = Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3"
+                self.assertFalse(provider_db.exists())
+                preview = client.post(url, data={"csrf_token": csrf, "action": "preview_bitstamp",
+                    "day": "2023-01-01", "rate": "50"})
+                self.assertEqual(preview.status_code, 200)
+                token_match = re.search(rb'name="bitstamp_token" value="([^"]+)"', preview.data)
+                self.assertIsNotNone(token_match)
+                token = token_match.group(1).decode()
+                def competing_writer(conn, *args):
+                    with sqlite3.connect(provider_db, timeout=0) as writer:
+                        with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                            store_candles(writer, {"2023-01-01": "120"})
+                    return correction(conn, *args)
+                with patch("al_munazzim.specterext.realized_price.controller.correct_bitstamp",
+                           side_effect=competing_writer) as intercepted:
+                    self.assertEqual(client.post(url, data={"csrf_token": csrf,
+                        "action": "confirm_bitstamp", "bitstamp_token": token}).status_code, 200)
+                    intercepted.assert_called_once()
+                with sqlite3.connect(provider_db) as conn:
+                    self.assertIsNone(conn.execute("SELECT 1 FROM sqlite_master "
+                        "WHERE name='bitstamp_daily_candles'").fetchone())
+                    self.assertEqual(provider_db.stat().st_mode & 0o077, 0)
+                    store_candles(conn, {"2023-01-01": "120"})
+                account_db = account_rate_db(data, "realized_price", str(admin.id))
+                with sqlite3.connect(account_db) as conn:
+                    self.assertEqual(conn.execute("SELECT old_rate,new_rate,provider_close "
+                        "FROM bitstamp_manual_audit WHERE day='2023-01-01'").fetchone(),
+                        (None, "50", None))
+                stale = client.post(url, data={"csrf_token": csrf, "action": "preview_bitstamp",
+                    "day": "2023-01-02", "rate": "50"})
+                self.assertEqual(stale.status_code, 200)
+                stale_match = re.search(rb'name="bitstamp_token" value="([^"]+)"', stale.data)
+                self.assertIsNotNone(stale_match)
+                stale_token = stale_match.group(1).decode()
+                with sqlite3.connect(provider_db) as conn:
+                    store_candles(conn, {"2023-01-02": "120"})
+                self.assertEqual(client.post(url, data={"csrf_token": csrf,
+                    "action": "confirm_bitstamp", "bitstamp_token": stale_token}).status_code, 409)
+                with sqlite3.connect(account_db) as conn:
+                    self.assertEqual(conn.execute("SELECT count(*) FROM bitstamp_manual_audit "
+                        "WHERE day='2023-01-02'").fetchone()[0], 0)
+                    conn.execute("DELETE FROM bitstamp_manual_audit WHERE day='2023-01-01'")
+                    conn.execute("DELETE FROM bitstamp_manual_overrides WHERE day='2023-01-01'")
+                with sqlite3.connect(provider_db) as conn:
+                    conn.execute("DELETE FROM bitstamp_daily_candles WHERE day IN ('2023-01-01','2023-01-02')")
+                provider_db.unlink()
                 self.assertEqual(client.post("/svc/realized_price/wallet/foreign/realized-price",
                                              data={"csrf_token": csrf, "rates_csv": "currency,day,rate\nUSD,2024-01-01,42\n"}).status_code, 404)
                 good = client.post(url, data={"csrf_token": csrf, "rates_csv": "currency,day,rate\nUSD,2024-01-01,42\n"})
