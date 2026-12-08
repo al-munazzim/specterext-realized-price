@@ -27,6 +27,7 @@ from .wallet_snapshot import snapshot
 from .service import RealizedPriceExtension
 from .account_rates import account_rate_db
 from .manual_store import load_manual_rates
+from .bitstamp_corrections import overrides as bitstamp_overrides, correction as correct_bitstamp
 
 realized_price_endpoint = RealizedPriceExtension.blueprint
 
@@ -78,6 +79,7 @@ def wallet_view(wallet_alias):
         return "", 404
     wallet = manager.get_by_alias(wallet_alias)
     message, status, preview, history_preview = None, 200, None, None
+    bitstamp_preview = None
     user_id = str(current_user.id)
     data_folder = current_app.specter.data_folder
     available_series = []
@@ -200,6 +202,68 @@ def wallet_view(wallet_alias):
             message, status = "Invalid or unavailable series.", 409
         except (OSError, sqlite3.Error):
             message, status = "Local series selection unavailable.", 500
+    elif request.method == "POST" and request.form.get("action") in ("preview_bitstamp", "confirm_bitstamp"):
+        if request.content_length is None or request.content_length > 4096:
+            message, status = "Bitstamp correction request too large.", 413
+        else:
+            try:
+                signer = URLSafeTimedSerializer(current_app.secret_key, salt="realized-bitstamp-correction-v1")
+                if request.form["action"] == "preview_bitstamp":
+                    day = provider_day(request.form["day"]).isoformat()
+                    proposed = str(_rate(request.form["rate"]))
+                    if Decimal(proposed) <= 0:
+                        raise ValueError("positive rate required")
+                    note = request.form.get("note", "")
+                    if len(note) > 500:
+                        raise ValueError("note too long")
+                    try:
+                        db = _existing_rate_db(data_folder)
+                    except FileNotFoundError:
+                        base = None
+                    else:
+                        with sqlite3.connect("file:" + quote(db) + "?mode=ro", uri=True) as conn:
+                            base = load_candles(conn, [day]).get(("manual", "USD", day))
+                    try:
+                        account_db = _account_db(data_folder, user_id)
+                    except FileNotFoundError:
+                        prior = None
+                    else:
+                        with sqlite3.connect("file:" + quote(account_db) + "?mode=ro", uri=True) as conn:
+                            prior = bitstamp_overrides(conn, [day]).get(("manual", "USD", day))
+                    old = prior if prior is not None else base
+                    if old == Decimal(proposed):
+                        raise ValueError("unchanged rate")
+                    payload = [user_id, wallet_alias, day, str(old) if old is not None else None,
+                               proposed, str(base) if base is not None else None, note,
+                               secrets.token_urlsafe(24)]
+                    bitstamp_preview = {"day": day, "old": old, "new": proposed,
+                                        "base": base, "note": note, "token": signer.dumps(payload)}
+                    message = "Review the Bitstamp-only change; nothing saved yet."
+                else:
+                    payload = signer.loads(request.form["bitstamp_token"], max_age=600)
+                    if (not isinstance(payload, list) or len(payload) != 8
+                            or payload[:2] != [user_id, wallet_alias]):
+                        raise ValueError("invalid confirmation")
+                    _, _, day, old, proposed, base, note, nonce = payload
+                    day = provider_day(day).isoformat()
+                    try:
+                        db = _existing_rate_db(data_folder)
+                    except FileNotFoundError:
+                        current_base = None
+                    else:
+                        with sqlite3.connect("file:" + quote(db) + "?mode=ro", uri=True) as conn:
+                            current_base = load_candles(conn, [day]).get(("manual", "USD", day))
+                    if current_base != (Decimal(base) if base is not None else None):
+                        raise ValueError("provider candle changed since preview")
+                    account_db = _account_db(data_folder, user_id, create=True)
+                    with sqlite3.connect(account_db) as conn:
+                        conn.execute("BEGIN IMMEDIATE")
+                        correct_bitstamp(conn, day, old, proposed, base, user_id, note, nonce)
+                    message = "Bitstamp-only offline correction saved with audit; no network request."
+            except (BadSignature, SignatureExpired, KeyError, ValueError, TypeError, sqlite3.IntegrityError):
+                message, status = "Bitstamp correction unavailable or stale; preview again.", 409
+            except (OSError, sqlite3.Error):
+                message, status = "Local Bitstamp correction unavailable.", 500
     elif request.method == "POST" and request.form.get("action") in ("preview_correction", "confirm_correction"):
         if request.content_length is None or request.content_length > 4096:
             message, status = "Correction request too large.", 413
@@ -323,6 +387,14 @@ def wallet_view(wallet_alias):
                         except sqlite3.OperationalError as exc:
                             if "no such table" not in str(exc):
                                 raise
+            else:
+                try:
+                    account_db = _account_db(data_folder, user_id)
+                except FileNotFoundError:
+                    pass
+                else:
+                    with sqlite3.connect("file:" + quote(account_db) + "?mode=ro", uri=True) as conn:
+                        rates.update(bitstamp_overrides(conn, days))
             result, details = snapshot(wallet_alias, outputs, rates, enabled=True,
                                        network=current_app.specter.chain or "mainnet", currency="USD")
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
@@ -334,11 +406,12 @@ def wallet_view(wallet_alias):
         wallet_alias=wallet_alias,
         import_message=message,
         correction_preview=preview,
+        bitstamp_preview=bitstamp_preview,
         history_preview=history_preview,
         history_convention=CONVENTION,
         available_series=available_series,
         selected_series=selected,
-        valuation_label=(BITSTAMP_CONVENTION + " (provisional UTC-start day)" if selected == "bitstamp"
+        valuation_label=(BITSTAMP_CONVENTION + " (provisional UTC-start day; account Bitstamp-only overrides)" if selected == "bitstamp"
                          else ("Manual UTC-day USD" if selected is None else
                                f"{selected[0]} — {selected[1]} — {selected[2]} + account manual UTC-day overrides")),
         display_enabled=enabled,

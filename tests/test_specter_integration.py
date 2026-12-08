@@ -330,9 +330,44 @@ class SpecterIntegrationTests(unittest.TestCase):
                 self.assertIn(b"rate unavailable", provider_view.data)
                 self.assertIn(b"boundary unverified", provider_view.data)
                 session.get.assert_not_called()
+                # Offline missing-day entry and replacement require separate,
+                # CSRF-protected previews; neither touches generic UTC rates.
+                missing = client.post(url, data={"csrf_token": csrf, "action": "preview_bitstamp",
+                    "day": "2024-01-04", "rate": "50", "note": "own Bitstamp archive"})
+                self.assertEqual(missing.status_code, 200)
+                self.assertIn(b"previous effective missing", missing.data)
+                match = re.search(rb'name="bitstamp_token" value="([^"]+)"', missing.data)
+                assert match is not None
+                token = match.group(1).decode()
+                self.assertEqual(client.post(url, data={"action": "confirm_bitstamp",
+                    "bitstamp_token": token}).status_code, 302)
+                self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "confirm_bitstamp",
+                    "bitstamp_token": token}).status_code, 200)
+                self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "confirm_bitstamp",
+                    "bitstamp_token": token}).status_code, 409)
+                self.assertIn(b"Partial realized value: 296.90 USD", client.get(url).data)
+                correction = client.post(url, data={"csrf_token": csrf, "action": "preview_bitstamp",
+                    "day": day, "rate": "200", "note": "corrected candle"})
+                self.assertEqual(correction.status_code, 200)
+                self.assertIn(b"previous effective 123.45 USD/BTC", correction.data)
+                match = re.search(rb'name="bitstamp_token" value="([^"]+)"', correction.data)
+                assert match is not None
+                token2 = match.group(1).decode()
+                self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "confirm_bitstamp",
+                    "bitstamp_token": token2}).status_code, 200)
+                self.assertIn(b"Partial realized value: 450 USD", client.get(url).data)
+                from al_munazzim.specterext.realized_price.account_rates import account_rate_db
+                with sqlite3.connect(account_rate_db(data, "realized_price", admin.id)) as conn:
+                    self.assertEqual(conn.execute("SELECT day,old_rate,new_rate,provider_close,note "
+                        "FROM bitstamp_manual_audit ORDER BY id").fetchall(),
+                        [("2024-01-04", None, "50", None, "own Bitstamp archive"),
+                         (day, "123.45", "200", "123.45", "corrected candle")])
+                with sqlite3.connect(Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3") as conn:
+                    self.assertEqual(conn.execute("SELECT close FROM bitstamp_daily_candles WHERE day=?",
+                        (day,)).fetchone()[0], "123.45")
                 client.post(url, data={"csrf_token": csrf, "action": "provider_consent", "enabled": "off"})
                 self.assertFalse(provider_enabled(data, admin.id, "demo"))
-                self.assertIn(b"Partial realized value: 246.90 USD", client.get(url).data)
+                self.assertIn(b"Partial realized value: 450 USD", client.get(url).data)
                 with sqlite3.connect(Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3") as conn:
                     conn.execute("UPDATE bitstamp_daily_candles SET close='NaN' WHERE day='2024-01-03'")
                 self.assertEqual(client.get(url).status_code, 500)

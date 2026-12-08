@@ -27,7 +27,7 @@
     </form>
     {% endif %}
     <h3>Choose valuation series (this user and wallet)</h3>
-    <p>Manual UTC-day rates take precedence only for imported or manual-only series. Bitstamp candles never use generic manual UTC rates or imported prices for missing days. The choice does not enable display or network access. Bitstamp's UTC-start day mapping is observed, not a contractual guarantee; no complete-history coverage is promised.</p>
+    <p>Manual UTC-day rates take precedence only for imported or manual-only series. Bitstamp candles never use generic manual UTC rates or imported prices for missing days; only explicitly confirmed, account-private Bitstamp corrections can override them. The choice does not enable display or network access. Bitstamp's UTC-start day mapping is observed, not a contractual guarantee; no complete-history coverage is promised.</p>
     <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="action" value="select_series">
@@ -41,6 +41,25 @@
         <label><input type="checkbox" name="ack_bitstamp" value="yes"> I acknowledge Bitstamp is a distinct, provisional exchange observation; it is not supplemented with imported or manual UTC-close rates (required only when choosing Bitstamp).</label>
         <button type="submit">Select valuation series (no network request)</button>
     </form>
+    <h3>Offline Bitstamp-only day correction</h3>
+    <p>Add a missing day or replace a stored Bitstamp close, with separate provenance and an audit record. This rate applies only when Bitstamp is selected, across this account's wallets. It does not alter provider candles or generic UTC-close rates; later refreshes cannot replace it. The provisional Bitstamp day boundary remains unverified. No network permission is needed.</p>
+    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="preview_bitstamp">
+        <label for="bitstamp_day">Bitstamp candle day</label><input id="bitstamp_day" name="day" type="date" required>
+        <label for="bitstamp_rate">Proposed USD/BTC close</label><input id="bitstamp_rate" name="rate" type="text" required>
+        <label for="bitstamp_note">Source / reason (optional)</label><input id="bitstamp_note" name="note" maxlength="500">
+        <button type="submit">Preview Bitstamp-only correction</button>
+    </form>
+    {% if bitstamp_preview %}
+    <p>Bitstamp-only {{ bitstamp_preview.day }}: previous effective {{ bitstamp_preview.old if bitstamp_preview.old is not none else 'missing' }} USD/BTC; provider close {{ bitstamp_preview.base if bitstamp_preview.base is not none else 'missing' }}; proposed {{ bitstamp_preview.new }} USD/BTC. Note: {{ bitstamp_preview.note or '—' }}. Confirming records the superseded value and leaves the provider candle untouched.</p>
+    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="confirm_bitstamp">
+        <input type="hidden" name="bitstamp_token" value="{{ bitstamp_preview.token }}">
+        <button type="submit">Confirm Bitstamp-only correction and audit</button>
+    </form>
+    {% endif %}
     {% if result %}
     <h3>Wallet realized price — USD per BTC</h3>
     <p>Valuation source for all totals and valued outputs: {{ valuation_label }}. Missing days have no fallback.</p>
