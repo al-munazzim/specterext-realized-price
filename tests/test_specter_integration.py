@@ -299,6 +299,50 @@ class SpecterIntegrationTests(unittest.TestCase):
                 session.get.reset_mock()
                 self.assertEqual(client.get(url).status_code, 200)
                 session.get.assert_not_called()
+                # Selection is independent of permission/display and never
+                # blends generic account manual or imported UTC-close rates.
+                self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "select_series",
+                    "series": "bitstamp"}).status_code, 409)
+                self.assertIsNone(selected_series(data, admin.id, "demo"))
+                self.assertEqual(client.post(url, data={"action": "select_series", "series": "bitstamp",
+                    "ack_bitstamp": "yes"}).status_code, 302)
+                chosen = client.post(url, data={"csrf_token": csrf, "action": "select_series",
+                    "series": "bitstamp", "ack_bitstamp": "yes"})
+                self.assertEqual(chosen.status_code, 200)
+                self.assertEqual(selected_series(data, admin.id, "demo"), "bitstamp")
+                self.assertIsNone(selected_series(data, admin.id, "other"))
+                self.assertIsNone(selected_series(data, "another-user", "demo"))
+                self.assertTrue(provider_enabled(data, admin.id, "demo"))
+                block = int(datetime(2024, 1, 3, tzinfo=timezone.utc).timestamp())
+                admin.wallet_manager.wallets["demo"].full_utxo = [
+                    {"txid": "provider", "vout": 0, "amount": 2.0, "confirmations": 1,
+                     "blocktime": block, "locked": True},
+                    {"txid": "no-provider", "vout": 1, "amount": 1.0, "confirmations": 1,
+                     "blocktime": block + 86400},
+                    {"txid": "pending", "vout": 0, "amount": 0.5, "confirmations": 0},
+                ]
+                client.post(url, data={"csrf_token": csrf, "rates_csv":
+                    "currency,day,rate\nUSD,2024-01-03,999\nUSD,2024-01-04,888\n"})
+                provider_view = client.get(url)
+                self.assertEqual(provider_view.status_code, 200)
+                self.assertIn(b"Partial realized value: 246.90 USD", provider_view.data)
+                self.assertIn(b"2 / 3 confirmed BTC", provider_view.data)
+                self.assertIn(b"rate unavailable", provider_view.data)
+                self.assertIn(b"boundary unverified", provider_view.data)
+                session.get.assert_not_called()
+                client.post(url, data={"csrf_token": csrf, "action": "provider_consent", "enabled": "off"})
+                self.assertFalse(provider_enabled(data, admin.id, "demo"))
+                self.assertIn(b"Partial realized value: 246.90 USD", client.get(url).data)
+                with sqlite3.connect(Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3") as conn:
+                    conn.execute("UPDATE bitstamp_daily_candles SET close='NaN' WHERE day='2024-01-03'")
+                self.assertEqual(client.get(url).status_code, 500)
+                with sqlite3.connect(Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3") as conn:
+                    conn.execute("UPDATE bitstamp_daily_candles SET close='123.45' WHERE day='2024-01-03'")
+                self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "select_series",
+                    "series": "manual"}).status_code, 200)
+                self.assertIn(b"Partial realized value: 2886 USD", client.get(url).data)
+                self.assertEqual(selected_series(data, admin.id, "demo"), None)
+                session.get.assert_not_called()
 
 
 if __name__ == "__main__":

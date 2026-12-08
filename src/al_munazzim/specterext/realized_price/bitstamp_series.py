@@ -9,6 +9,8 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 import sqlite3
 
+from .rate_policy import MANUAL_SOURCE, RateKey
+
 SOURCE = "bitstamp:btcusd:ohlc"
 CURRENCY = "USD"
 CONVENTION = "Bitstamp BTC/USD 86400-second OHLC candle close (boundary unverified)"
@@ -47,6 +49,39 @@ def missing_days(conn: sqlite3.Connection, first: str, last: str) -> tuple[str, 
         existing = set()
     return tuple((start + timedelta(days=i)).isoformat() for i in range(span + 1)
                  if (start + timedelta(days=i)).isoformat() not in existing)
+
+
+def load_candles(conn: sqlite3.Connection, days) -> dict[RateKey, Decimal]:
+    """Read the fixed provider identity; corrupt or mislabeled rows fail closed."""
+    requested = set(days)
+    for day in requested:
+        _date(day)
+    if not requested:
+        return {}
+    try:
+        rows = conn.execute("SELECT day,close,source,currency,convention "
+                            "FROM bitstamp_daily_candles").fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+        return {}
+    rates = {}
+    for day, close, source, currency, convention in rows:
+        if day not in requested:
+            continue
+        _date(day)
+        if (source, currency, convention) != (SOURCE, CURRENCY, CONVENTION) or not isinstance(close, str):
+            raise ValueError("invalid provider candle identity")
+        try:
+            rate = Decimal(close)
+        except InvalidOperation as exc:
+            raise ValueError("invalid provider close") from exc
+        if not rate.is_finite() or rate <= 0:
+            raise ValueError("invalid provider close")
+        # The calculation core uses the manual-key interface for *already selected*
+        # rates; the caller must never merge this map with imported/manual rows.
+        rates[(MANUAL_SOURCE, CURRENCY, day)] = rate
+    return rates
 
 
 def store_candles(conn: sqlite3.Connection, candles: dict[str, str],

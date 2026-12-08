@@ -62,11 +62,29 @@ def set_display_enabled(data_folder, user_id, wallet_alias, enabled):
 
 
 def selected_series(data_folder, user_id, wallet_alias):
-    """None means manual-only; selection is independent of display consent."""
+    """None/manual, imported tuple, or 'bitstamp'; legacy rows retain meaning."""
     path = _database(data_folder, False)
     if path is None:
         return None
     with sqlite3.connect("file:" + path + "?mode=ro", uri=True) as conn:
+        try:
+            choice = conn.execute(
+                "SELECT kind,source,currency,convention FROM valuation_selection "
+                "WHERE user_id=? AND wallet_alias=?", (str(user_id), wallet_alias),
+            ).fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc):
+                raise
+            choice = None
+        if choice:
+            kind, source, currency, convention = choice
+            if kind == "bitstamp" and (source, currency, convention) == (None, None, None):
+                return "bitstamp"
+            if kind == "manual" and (source, currency, convention) == (None, None, None):
+                return None
+            if kind == "imported" and all(isinstance(v, str) for v in (source, currency, convention)):
+                return (source, currency, convention)
+            raise ValueError("invalid valuation selection")
         try:
             row = conn.execute(
                 "SELECT source,currency,convention FROM selected_history "
@@ -80,21 +98,25 @@ def selected_series(data_folder, user_id, wallet_alias):
 
 
 def set_selected_series(data_folder, user_id, wallet_alias, series):
+    if series is not None and series != "bitstamp" and not (
+            isinstance(series, tuple) and len(series) == 3
+            and all(isinstance(v, str) for v in series)):
+        raise ValueError("invalid valuation selection")
     path = _database(data_folder, True)
     assert path is not None
     with sqlite3.connect(path) as conn:
-        conn.execute("CREATE TABLE IF NOT EXISTS selected_history ("
+        conn.execute("CREATE TABLE IF NOT EXISTS valuation_selection ("
                      "user_id TEXT NOT NULL, wallet_alias TEXT NOT NULL, "
-                     "source TEXT NOT NULL, currency TEXT NOT NULL, convention TEXT NOT NULL, "
+                     "kind TEXT NOT NULL CHECK(kind IN ('manual','imported','bitstamp')), "
+                     "source TEXT, currency TEXT, convention TEXT, "
                      "PRIMARY KEY(user_id,wallet_alias))")
-        if series is None:
-            conn.execute("DELETE FROM selected_history WHERE user_id=? AND wallet_alias=?",
-                         (str(user_id), wallet_alias))
-        else:
-            conn.execute("INSERT INTO selected_history VALUES (?,?,?,?,?) "
-                         "ON CONFLICT(user_id,wallet_alias) DO UPDATE SET "
-                         "source=excluded.source,currency=excluded.currency,convention=excluded.convention",
-                         (str(user_id), wallet_alias, *series))
+        kind = "manual" if series is None else "bitstamp" if series == "bitstamp" else "imported"
+        fields = series if isinstance(series, tuple) else (None, None, None)
+        conn.execute("INSERT INTO valuation_selection VALUES (?,?,?,?,?,?) "
+                     "ON CONFLICT(user_id,wallet_alias) DO UPDATE SET "
+                     "kind=excluded.kind,source=excluded.source,currency=excluded.currency,"
+                     "convention=excluded.convention",
+                     (str(user_id), wallet_alias, kind, *fields))
 
 
 def provider_enabled(data_folder, user_id, wallet_alias):

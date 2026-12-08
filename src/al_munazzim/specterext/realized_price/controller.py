@@ -17,7 +17,8 @@ from cryptoadvance.specter.services import callbacks
 from .manual_store import import_manual_csv, parse_manual_csv, correct_manual_rate, _day, _rate
 from .display_consent import display_enabled, set_display_enabled, selected_series, set_selected_series
 from .display_consent import provider_enabled, set_provider_enabled
-from .bitstamp_series import _date as provider_day, missing_days
+from .bitstamp_series import _date as provider_day, missing_days, load_candles
+from .bitstamp_series import CONVENTION as BITSTAMP_CONVENTION
 from .bitstamp_transport import fetch_missing
 from datetime import datetime, timezone
 from .history_import import CONVENTION, preview_history, import_history, list_series, effective_rates
@@ -172,7 +173,7 @@ def wallet_view(wallet_alias):
                     remaining = ()
             message = (f"Bitstamp refresh complete for {first}–{last}: "
                        f"{len(gaps) - len(remaining)} days added; {len(remaining)} still unavailable. "
-                       "Provider series is separate and not selected for valuation.")
+                       "Provider series stays separate; refresh does not change valuation selection.")
         except (ValueError, KeyError, PermissionError):
             message, status = "Invalid span or provider permission missing; no request made.", 400
         except Exception:
@@ -183,6 +184,10 @@ def wallet_view(wallet_alias):
         try:
             if choice == "manual":
                 chosen = None
+            elif choice == "bitstamp":
+                if request.form.get("ack_bitstamp") != "yes":
+                    raise ValueError("explicit Bitstamp acknowledgement required")
+                chosen = "bitstamp"
             elif len(choice) <= 3200 and isinstance(json.loads(choice), list):
                 chosen = tuple(json.loads(choice))
                 if chosen not in available_series:
@@ -190,7 +195,7 @@ def wallet_view(wallet_alias):
             else:
                 raise ValueError("unknown series")
             set_selected_series(data_folder, user_id, wallet_alias, chosen)
-            message = "Offline series selected; display and provider consent unchanged."
+            message = "Valuation series selected; display and provider consent unchanged. No request made."
         except (ValueError, TypeError):
             message, status = "Invalid or unavailable series.", 409
         except (OSError, sqlite3.Error):
@@ -282,7 +287,7 @@ def wallet_view(wallet_alias):
         enabled = display_enabled(data_folder, user_id, wallet_alias)
         selected = selected_series(data_folder, user_id, wallet_alias)
         provider_consent = provider_enabled(data_folder, user_id, wallet_alias)
-    except (OSError, sqlite3.Error):
+    except (OSError, sqlite3.Error, ValueError):
         enabled = False
         selected = None
         provider_consent = False
@@ -300,22 +305,24 @@ def wallet_view(wallet_alias):
             try:
                 db = _existing_rate_db(data_folder)
             except FileNotFoundError:
-                if selected is not None:
+                if selected is not None and selected != "bitstamp":
                     raise ValueError("selected history missing")
             else:
                 with sqlite3.connect("file:" + quote(db) + "?mode=ro", uri=True) as conn:
-                    rates = effective_rates(conn, selected, days, "USD", include_manual=False)
-            try:
-                manual_db = _account_db(data_folder, user_id)
-            except FileNotFoundError:
-                pass
-            else:
-                with sqlite3.connect("file:" + quote(manual_db) + "?mode=ro", uri=True) as conn:
-                    try:
-                        rates.update(load_manual_rates(conn, "USD", days))
-                    except sqlite3.OperationalError as exc:
-                        if "no such table" not in str(exc):
-                            raise
+                    rates = (load_candles(conn, days) if selected == "bitstamp" else
+                             effective_rates(conn, selected, days, "USD", include_manual=False))
+            if selected != "bitstamp":
+                try:
+                    manual_db = _account_db(data_folder, user_id)
+                except FileNotFoundError:
+                    pass
+                else:
+                    with sqlite3.connect("file:" + quote(manual_db) + "?mode=ro", uri=True) as conn:
+                        try:
+                            rates.update(load_manual_rates(conn, "USD", days))
+                        except sqlite3.OperationalError as exc:
+                            if "no such table" not in str(exc):
+                                raise
             result, details = snapshot(wallet_alias, outputs, rates, enabled=True,
                                        network=current_app.specter.chain or "mainnet", currency="USD")
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
@@ -331,6 +338,9 @@ def wallet_view(wallet_alias):
         history_convention=CONVENTION,
         available_series=available_series,
         selected_series=selected,
+        valuation_label=(BITSTAMP_CONVENTION + " (provisional UTC-start day)" if selected == "bitstamp"
+                         else ("Manual UTC-day USD" if selected is None else
+                               f"{selected[0]} — {selected[1]} — {selected[2]} + account manual UTC-day overrides")),
         display_enabled=enabled,
         provider_enabled=provider_consent,
         result=result,
