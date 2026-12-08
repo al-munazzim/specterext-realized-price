@@ -3,7 +3,7 @@
 {% block content %}
 <div class="card" style="padding: 20px; margin: 20px auto; max-width: 700px;">
     <h2>Realized Price (preview)</h2>
-    <p>Offline manual UTC-day rates and selected imported history (USD). Viewing this tab makes no price requests; no wallet identifiers are sent to a provider. No bundled dataset or automatic provider updates.</p>
+    <p>Offline manual UTC-day rates, selected imported history or explicitly selected Bitstamp BTC/USD candles. Viewing this tab makes no price requests; no wallet identifiers are sent to a provider. No bundled dataset or automatic provider updates.</p>
     <p>Display preference for this user and wallet (off by default). It does not enable provider access.</p>
     <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -11,7 +11,7 @@
         <button type="submit" name="enabled" value="{{ 'off' if display_enabled else 'on' }}">{{ 'Disable' if display_enabled else 'Enable' }} local display preference</button>
     </form>
     <h3>Optional Bitstamp historical candles (separate series)</h3>
-    <p>Independent network permission for this account and wallet, off by default. Allowing permission alone makes no request. A manual refresh calls <code>www.bitstamp.net</code> for BTC/USD daily OHLC closes over only the calendar span you enter (up to 1001 days, ending before today); it fills interior gaps, too. The request discloses your IP (unless Specter only-Tor is enabled) and requested calendar range, but no wallet identifier, UTXO or wallet-derived date. Verify Bitstamp's terms and licensing before opting in. The Bitstamp observation boundary has not been established as equivalent to imported UTC closes: candles remain in a separate ledger and are NOT used for wallet valuation. Failed requests do not save partial results. Revoke permission to prevent future refreshes.</p>
+    <p>Independent network permission for this account and wallet, off by default. Allowing permission alone makes no request. A manual refresh calls <code>www.bitstamp.net</code> for BTC/USD daily OHLC closes over only the calendar span you enter (up to 1001 days, ending before today); it fills interior gaps, too. The request discloses your IP (unless Specter only-Tor is enabled) and requested calendar range, but no wallet identifier, UTXO or wallet-derived date. Verify Bitstamp's terms and licensing before opting in. The Bitstamp observation boundary is not contractually verified: its candles are a separate provisional series, never mixed with imported UTC closes. Failed requests do not save partial results. Revoke permission to prevent future refreshes; previously saved candles remain readable offline when selected.</p>
     <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="action" value="provider_consent">
@@ -27,7 +27,7 @@
     </form>
     {% endif %}
     <h3>Choose valuation series (this user and wallet)</h3>
-    <p>Manual UTC-day rates take precedence on matching days. Other sources are never spliced. The choice does not enable display or network access. Only USD UTC calendar-day close series are supported for valuation.</p>
+    <p>Manual UTC-day rates take precedence only for imported or manual-only series. Bitstamp candles never use generic manual UTC rates or imported prices for missing days. The choice does not enable display or network access. Bitstamp's UTC-start day mapping is observed, not a contractual guarantee; no complete-history coverage is promised.</p>
     <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="action" value="select_series">
@@ -36,11 +36,14 @@
             {% for source, currency, convention in available_series %}
             <option value="{{ [source, currency, convention]|tojson|forceescape }}" {% if selected_series == (source, currency, convention) %}selected{% endif %}>{{ source }} — {{ currency }} — {{ convention }}</option>
             {% endfor %}
+            <option value="bitstamp" {% if selected_series == 'bitstamp' %}selected{% endif %}>Bitstamp BTC/USD OHLC daily candle close (provisional UTC-start day)</option>
         </select>
-        <button type="submit">Select offline series</button>
+        <label><input type="checkbox" name="ack_bitstamp" value="yes"> I acknowledge Bitstamp is a distinct, provisional exchange observation; it is not supplemented with imported or manual UTC-close rates (required only when choosing Bitstamp).</label>
+        <button type="submit">Select valuation series (no network request)</button>
     </form>
     {% if result %}
     <h3>Wallet realized price — USD per BTC</h3>
+    <p>Valuation source for all totals and valued outputs: {{ valuation_label }}. Missing days have no fallback.</p>
     <p>All current UTXOs, including locked outputs. Confirmed block day (UTC), not purchase date or tax cost basis.</p>
     <p>Complete BTC-weighted rate: {{ result.realized_price if result.realized_price is not none else '—' }} USD/BTC</p>
     <p>Valued coverage: {{ result.valued_btc }} / {{ result.confirmed_btc }} confirmed BTC
@@ -49,7 +52,7 @@
        partial weighted rate: {{ result.partial_realized_price if result.partial_realized_price is not none else '—' }} USD/BTC.
        These partial figures exclude missing and pending outputs.</p>
     <table><caption>Unspent outputs (including locked)</caption>
-        <thead><tr><th>Output</th><th>BTC</th><th>UTC block day</th><th>Status</th><th>USD/BTC</th><th>Realized USD</th></tr></thead>
+        <thead><tr><th>Output</th><th>BTC</th><th>UTC block day</th><th>Status</th><th>USD/BTC ({{ valuation_label }})</th><th>Realized USD ({{ valuation_label }})</th></tr></thead>
         <tbody>{% for row in details %}
         <tr><td><code>{{ row.txid }}:{{ row.vout }}</code>{% if row.locked %} (locked){% endif %}</td>
             <td>{{ row.amount_btc }}</td><td>{{ row.day or '—' }}</td><td>{{ row.status }}</td>
