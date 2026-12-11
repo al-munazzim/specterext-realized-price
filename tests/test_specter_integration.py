@@ -63,6 +63,31 @@ class SpecterIntegrationTests(unittest.TestCase):
                 match = re.search(rb'name="csrf_token" value="([^"]+)"', response.data)
                 self.assertIsNotNone(match)
                 csrf = match.group(1).decode()
+                # Only completed UTC days may be corrected, including when a
+                # previously signed preview is confirmed on a later day.
+                from datetime import datetime, timezone, timedelta
+                from itsdangerous import URLSafeTimedSerializer
+                today = datetime.now(timezone.utc).date()
+                for invalid_day in (today, today + timedelta(days=1)):
+                    rejected = client.post(url, data={"csrf_token": csrf,
+                        "action": "preview_bitstamp", "day": invalid_day.isoformat(), "rate": "50"})
+                    self.assertEqual(rejected.status_code, 409)
+                    self.assertNotIn(b'name="bitstamp_token"', rejected.data)
+                    signed = URLSafeTimedSerializer(app.secret_key,
+                        salt="realized-bitstamp-correction-v1").dumps(
+                            [str(admin.id), "demo", invalid_day.isoformat(), None,
+                             "50", None, "", "forged-future"])
+                    self.assertEqual(client.post(url, data={"csrf_token": csrf,
+                        "action": "confirm_bitstamp", "bitstamp_token": signed}).status_code, 409)
+                bad_rate = client.post(url, data={"csrf_token": csrf,
+                    "action": "preview_bitstamp", "day": "2023-01-01", "rate": "0"})
+                self.assertEqual(bad_rate.status_code, 400)
+                self.assertIn(b"positive USD/BTC rate required", bad_rate.data)
+                long_note = client.post(url, data={"csrf_token": csrf,
+                    "action": "preview_bitstamp", "day": "2023-01-01", "rate": "50",
+                    "note": "漢" * 500})
+                self.assertEqual(long_note.status_code, 200)
+                self.assertIn(b'name="bitstamp_token"', long_note.data)
                 # Regression: no provider DB at preview time. A competing writer
                 # injected exactly during confirmation must wait for the account
                 # audit commit; a candle present before confirmation is stale.

@@ -38,6 +38,16 @@ class BitstampCorrectionTests(unittest.TestCase):
                            "alice", "", "nonce-" + value)
         self.assertEqual(overrides(self.conn, ["2024-01-01"]), {})
 
+    def test_only_requested_days_are_read_in_bounded_batches(self):
+        self.conn.execute("CREATE TABLE bitstamp_manual_overrides (day TEXT PRIMARY KEY, rate TEXT)")
+        self.conn.execute("INSERT INTO bitstamp_manual_overrides VALUES ('2024-01-01', '100')")
+        self.conn.execute("INSERT INTO bitstamp_manual_overrides VALUES ('2030-01-02', 'invalid')")
+        from datetime import date, timedelta
+        days = [(date(2024, 1, 1) + timedelta(days=n)).isoformat() for n in range(901)]
+        self.assertEqual(overrides(self.conn, days),
+                         {("manual", "USD", "2024-01-01"): Decimal("100")})
+        self.assertEqual(overrides(self.conn, ["2024-01-03"]), {})
+
 
 if __name__ == "__main__":
     unittest.main()

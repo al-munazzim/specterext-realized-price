@@ -5,6 +5,7 @@ provider ledger or the generic manual UTC-close ledger. No network I/O.
 """
 import sqlite3
 from decimal import Decimal
+from typing import Optional
 
 from .bitstamp_series import _date, CURRENCY
 from .manual_store import _rate
@@ -23,17 +24,22 @@ def overrides(conn: sqlite3.Connection, days):
     if not requested:
         return {}
     try:
-        rows = conn.execute("SELECT day,rate FROM bitstamp_manual_overrides").fetchall()
+        rows = []
+        ordered = sorted(requested)
+        for offset in range(0, len(ordered), 900):
+            chunk = ordered[offset:offset + 900]
+            placeholders = ",".join("?" for _ in chunk)
+            rows.extend(conn.execute("SELECT day,rate FROM bitstamp_manual_overrides "
+                                     f"WHERE day IN ({placeholders})", chunk).fetchall())
     except sqlite3.OperationalError as exc:
         if "no such table" not in str(exc):
             raise
         return {}
-    return {(MANUAL_SOURCE, CURRENCY, day): _positive(rate) for day, rate in rows
-            if day in requested}
+    return {(MANUAL_SOURCE, CURRENCY, day): _positive(rate) for day, rate in rows}
 
 
-def correction(conn: sqlite3.Connection, day: str, expected: str | None,
-               proposed: str, base: str | None, actor: str, note: str,
+def correction(conn: sqlite3.Connection, day: str, expected: Optional[str],
+               proposed: str, base: Optional[str], actor: str, note: str,
                nonce: str) -> None:
     """Apply a single confirmed correction, compare against the previewed effective value.
 

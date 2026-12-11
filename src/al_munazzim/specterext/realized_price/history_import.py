@@ -3,6 +3,7 @@
 A UTC-calendar-day close is a daily proxy for a UTXO's UTC block day, NOT
 an intraday purchase price. Other observation conventions need separate importers.
 """
+from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
