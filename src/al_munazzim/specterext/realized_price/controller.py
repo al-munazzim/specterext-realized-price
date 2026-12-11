@@ -344,7 +344,7 @@ def wallet_view(wallet_alias):
                             if existing and Decimal(existing[0]) != rate:
                                 raise ValueError("manual rate replacement requires confirmation")
                     count = import_manual_csv(conn, text)
-                message = f"Imported {count} local daily rates. Display remains disabled."
+                message = f"Imported {count} local daily rates. Display setting unchanged."
             except ValueError as exc:
                 if str(exc) == "manual rate replacement requires confirmation":
                     message, status = "Existing rate differs; no rates imported. Use the separate correction preview and confirmation form.", 409
@@ -414,6 +414,7 @@ def wallet_view(wallet_alias):
         wallet=wallet,
         wallet_alias=wallet_alias,
         import_message=message,
+        message_status=status,
         correction_preview=preview,
         bitstamp_preview=bitstamp_preview,
         history_preview=history_preview,

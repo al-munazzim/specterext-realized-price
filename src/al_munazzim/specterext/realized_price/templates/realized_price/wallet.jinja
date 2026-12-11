@@ -1,145 +1,366 @@
 {% extends "wallet/components/wallet_tab.jinja" %}
 {% set tab = 'wallet_view' %}
 {% block content %}
-<div class="card" style="padding: 20px; margin: 20px auto; max-width: 700px;">
-    <h2>Realized Price (preview)</h2>
-    <p>Offline manual UTC-day rates, selected imported history or explicitly selected Bitstamp BTC/USD candles. Viewing this tab makes no price requests; no wallet identifiers are sent to a provider. No bundled dataset or automatic provider updates.</p>
-    <p>Display preference for this user and wallet (off by default). It does not enable provider access.</p>
-    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <input type="hidden" name="action" value="display">
-        <button type="submit" name="enabled" value="{{ 'off' if display_enabled else 'on' }}">{{ 'Disable' if display_enabled else 'Enable' }} local display preference</button>
-    </form>
-    <h3>Optional Bitstamp historical candles (separate series)</h3>
-    <p>Independent network permission for this account and wallet, off by default. Allowing permission alone makes no request. A manual refresh calls <code>www.bitstamp.net</code> for BTC/USD daily OHLC closes over only the calendar span you enter (up to 1001 days, ending before today); it fills interior gaps, too. The request discloses your IP (unless Specter only-Tor is enabled) and requested calendar range, but no wallet identifier, UTXO or wallet-derived date. Verify Bitstamp's terms and licensing before opting in. The Bitstamp observation boundary is not contractually verified: its candles are a separate provisional series, never mixed with imported UTC closes. Failed requests do not save partial results. Revoke permission to prevent future refreshes; previously saved candles remain readable offline when selected.</p>
-    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <input type="hidden" name="action" value="provider_consent">
-        <button type="submit" name="enabled" value="{{ 'off' if provider_enabled else 'on' }}">{{ 'Revoke Bitstamp network permission' if provider_enabled else 'Allow Bitstamp network permission (no request)' }}</button>
-    </form>
-    {% if provider_enabled %}
-    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <input type="hidden" name="action" value="refresh_bitstamp">
-        <label for="provider_first">First calendar day (inclusive)</label><input id="provider_first" name="first_day" type="date" required>
-        <label for="provider_last">Last completed calendar day (inclusive)</label><input id="provider_last" name="last_day" type="date" required>
-        <button type="submit">Request missing Bitstamp candles for this span</button>
-    </form>
-    {% endif %}
-    <h3>Choose valuation series (this user and wallet)</h3>
-    <p>Manual UTC-day rates take precedence only for imported or manual-only series. Bitstamp candles never use generic manual UTC rates or imported prices for missing days; only explicitly confirmed, account-private Bitstamp corrections can override them. The choice does not enable display or network access. Bitstamp's UTC-start day mapping is observed, not a contractual guarantee; no complete-history coverage is promised.</p>
-    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <input type="hidden" name="action" value="select_series">
-        <select name="series" aria-label="Valuation series">
-            <option value="manual" {% if selected_series is none %}selected{% endif %}>Manual-only USD</option>
-            {% for source, currency, convention in available_series %}
-            <option value="{{ [source, currency, convention]|tojson|forceescape }}" {% if selected_series == (source, currency, convention) %}selected{% endif %}>{{ source }} — {{ currency }} — {{ convention }}</option>
-            {% endfor %}
-            <option value="bitstamp" {% if selected_series == 'bitstamp' %}selected{% endif %}>Bitstamp BTC/USD OHLC daily candle close (provisional UTC-start day)</option>
-        </select>
-        <label><input type="checkbox" name="ack_bitstamp" value="yes"> I acknowledge Bitstamp is a distinct, provisional exchange observation; it is not supplemented with imported or manual UTC-close rates (required only when choosing Bitstamp).</label>
-        <button type="submit">Select valuation series (no network request)</button>
-    </form>
-    <h3>Offline Bitstamp-only day correction</h3>
-    <p>Add a missing day or replace a stored Bitstamp close, with separate provenance and an audit record. This rate applies only when Bitstamp is selected, across this account's wallets. It does not alter provider candles or generic UTC-close rates; later refreshes cannot replace it. The provisional Bitstamp day boundary remains unverified. No network permission is needed.</p>
-    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <input type="hidden" name="action" value="preview_bitstamp">
-        <label for="bitstamp_day">Bitstamp candle day</label><input id="bitstamp_day" name="day" type="date" required>
-        <label for="bitstamp_rate">Proposed USD/BTC close</label><input id="bitstamp_rate" name="rate" type="text" required>
-        <label for="bitstamp_note">Source / reason (optional)</label><input id="bitstamp_note" name="note" maxlength="500">
-        <button type="submit">Preview Bitstamp-only correction</button>
-    </form>
-    {% if bitstamp_preview %}
-    <p>Bitstamp-only {{ bitstamp_preview.day }}: previous effective {{ bitstamp_preview.old if bitstamp_preview.old is not none else 'missing' }} USD/BTC; provider close {{ bitstamp_preview.base if bitstamp_preview.base is not none else 'missing' }}; proposed {{ bitstamp_preview.new }} USD/BTC. Note: {{ bitstamp_preview.note or '—' }}. Confirming records the superseded value and leaves the provider candle untouched.</p>
-    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <input type="hidden" name="action" value="confirm_bitstamp">
-        <input type="hidden" name="bitstamp_token" value="{{ bitstamp_preview.token }}">
-        <button type="submit">Confirm Bitstamp-only correction and audit</button>
-    </form>
-    {% endif %}
-    {% if result %}
-    <h3>Wallet realized price — USD per BTC</h3>
-    <p>Valuation source for all totals and valued outputs: {{ valuation_label }}. Missing days have no fallback.</p>
-    <p>All current UTXOs, including locked outputs. Confirmed block day (UTC), not purchase date or tax cost basis.</p>
-    <p>Complete BTC-weighted rate: {{ result.realized_price if result.realized_price is not none else '—' }} USD/BTC</p>
-    <p>Valued coverage: {{ result.valued_btc }} / {{ result.confirmed_btc }} confirmed BTC
-       ({{ result.coverage * 100 if result.coverage is not none else '—' }}%). Pending: {{ result.pending_btc }} BTC.</p>
-    <p>Partial realized value: {{ result.partial_realized_value }} USD;
-       partial weighted rate: {{ result.partial_realized_price if result.partial_realized_price is not none else '—' }} USD/BTC.
-       These partial figures exclude missing and pending outputs.</p>
-    <table><caption>Unspent outputs (including locked)</caption>
-        <thead><tr><th>Output</th><th>BTC</th><th>UTC block day</th><th>Status</th><th>USD/BTC ({{ valuation_label }})</th><th>Realized USD ({{ valuation_label }})</th></tr></thead>
-        <tbody>{% for row in details %}
-        <tr><td><code>{{ row.txid }}:{{ row.vout }}</code>{% if row.locked %} (locked){% endif %}</td>
-            <td>{{ row.amount_btc }}</td><td>{{ row.day or '—' }}</td><td>{{ row.status }}</td>
-            <td>{{ row.rate if row.rate is not none else '—' }}</td><td>{{ row.value if row.value is not none else '—' }}</td></tr>
-        {% endfor %}</tbody>
-    </table>
-    {% endif %}
-    <h3>Stage full daily history (offline)</h3>
-    <p>Download and convert a complete available daily BTC price history yourself; this extension ships no rates. Paste UTF-8 CSV with header <code>day,currency,rate</code> (up to 8 MiB), one currency and one rate per day. Declare the original source, its dataset/version or URL, licensing terms and confirm that its observation is a UTC calendar-day close. A local-time close must not be relabeled UTC. Missing days are reported, not filled. Import is independent of wallet dates and does not enable display or network access. Select an imported USD series above to use it for wallet valuation; manual rates override matching days.</p>
-    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <input type="hidden" name="action" value="preview_history">
-        <label for="history_source">Source identifier</label><input id="history_source" name="history_source" required maxlength="1000">
-        <label for="history_provenance">Source URL / version / provenance</label><input id="history_provenance" name="history_provenance" required maxlength="1000">
-        <label for="history_license">Source license / redistribution restrictions</label><input id="history_license" name="history_license" required maxlength="1000">
-        <label for="history_convention">Observation definition</label>
-        <select id="history_convention" name="history_convention"><option value="{{ history_convention }}">{{ history_convention }}</option></select>
-        <label for="history_csv">Complete daily history CSV</label><textarea id="history_csv" name="history_csv" rows="6" required></textarea>
-        <button type="submit">Preview full history (no write)</button>
-    </form>
-    {% if history_preview %}
-    {% set h = history_preview.report %}
-    <p>Source: {{ h.source }}; provenance: {{ history_preview.provenance }}; license: {{ history_preview.license }};
-       currency: {{ h.currency }}; observation: {{ h.convention }};
-       range: {{ h.first_day }} – {{ h.last_day }}; rows: {{ h.rows }}; missing days: {{ h.gaps|length }}.</p>
-    {% if h.gaps %}<details><summary>Show all missing days</summary><p>{{ h.gaps|join(', ') }}</p></details>{% endif %}
-    <p>Review source, date range, observation boundary and gaps. No wallet-date filtering or network access is performed.</p>
-    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <input type="hidden" name="action" value="confirm_history">
-        <input type="hidden" name="history_token" value="{{ history_preview.token }}">
-        <input type="hidden" name="history_source" value="{{ history_preview.source }}">
-        <input type="hidden" name="history_provenance" value="{{ history_preview.provenance }}">
-        <input type="hidden" name="history_license" value="{{ history_preview.license }}">
-        <input type="hidden" name="history_convention" value="{{ history_preview.convention }}">
-        <textarea name="history_csv" hidden>{{ history_preview.csv }}</textarea>
-        <button type="submit">Confirm offline import of this series</button>
-    </form>
-    {% endif %}
-    <h3>Import offline daily rates</h3>
-    <p>Paste CSV with header <code>currency,day,rate</code>. Dates are UTC block days; rates are fiat per BTC. Importing does not enable display or request network prices.</p>
-    {% if import_message %}<p role="status">{{ import_message }}</p>{% endif %}
-    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <input type="hidden" name="action" value="import">
-        <label for="rates_csv">Daily rates CSV</label>
-        <textarea id="rates_csv" name="rates_csv" rows="6" required></textarea>
-        <button type="submit">Import local rates</button>
-    </form>
-    <h3>Correct an existing offline USD rate</h3>
-    <p>Manual UTC-day rates belong to this Specter account across its wallets. Other Specter accounts cannot read or change them through this tab; each account's corrections retain a local audit trail. The imported base history is shared. No network request is made.</p>
-    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <input type="hidden" name="action" value="preview_correction">
-        <label for="correction_day">UTC day</label><input id="correction_day" name="day" type="date" required>
-        <label for="correction_rate">New USD/BTC rate</label><input id="correction_rate" name="rate" type="text" required>
-        <label for="correction_note">Provenance / note (optional)</label><input id="correction_note" name="note" maxlength="500">
-        <button type="submit">Preview correction</button>
-    </form>
-    {% if correction_preview %}
-    <p>Confirm correction for {{ correction_preview.day }}: old {{ correction_preview.old }} USD/BTC → proposed {{ correction_preview.new }} USD/BTC. Note: {{ correction_preview.note or '—' }}.</p>
-    <form method="post" action="{{ url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <input type="hidden" name="action" value="confirm_correction">
-        <input type="hidden" name="correction_token" value="{{ correction_preview.token }}">
-        <button type="submit">Confirm replacement and record audit</button>
-    </form>
-    {% endif %}
-    <p>This will represent the exchange rate when each unspent output was created, not your purchase price or tax cost basis.</p>
+{# Display helpers. Stored values stay unrounded; only the view rounds. #}
+{% macro usd(x) %}{% if x is none %}—{% else %}{{ '{:,.2f}'.format(x) }}{% endif %}{% endmacro %}
+{% macro btc(x) %}{% if x is none %}—{% else %}{{ ('%.8f' % x).rstrip('0').rstrip('.') }}{% endif %}{% endmacro %}
+{% set self_url = url_for('realized_price_endpoint.wallet_view', wallet_alias=wallet_alias) %}
+{# Route each status message to the section whose form produced it. #}
+{% set act = request.form.get('action', 'import') if request.method == 'POST' else '' %}
+{% set sections = {'display': 'summary', 'select_series': 'source',
+                   'import': 'manual', 'preview_correction': 'manual', 'confirm_correction': 'manual',
+                   'preview_history': 'history', 'confirm_history': 'history',
+                   'provider_consent': 'bitstamp', 'refresh_bitstamp': 'bitstamp',
+                   'preview_bitstamp': 'bitstamp', 'confirm_bitstamp': 'bitstamp'} %}
+{% set msg_section = sections.get(act, 'top') if import_message else '' %}
+{% macro status(section, preview=none) %}{% if msg_section == section and not (preview and (message_status or 200) < 400) %}<p role="status" class="rp-msg {{ 'rp-err' if message_status and message_status >= 400 else 'rp-ok' }}">{{ import_message }}</p>{% endif %}{% endmacro %}
+{% set source_name = 'Bitstamp daily close' if selected_series == 'bitstamp'
+                     else ('Manual rates' if selected_series is none else selected_series[0] + ' history') %}
+
+<style>
+.rp { --rp-bg: rgb(20 21 26); --rp-tile: rgb(27 28 33); --rp-raise: rgb(44 45 49); --rp-line: rgb(44 45 49);
+       --rp-line-strong: rgb(63 64 68); --rp-muted: rgb(159 159 161); --rp-text2: rgb(207 207 208);
+       --rp-accent: rgb(46 92 255); --rp-link: rgb(41 151 255); --rp-ok: rgb(34 120 70); --rp-warn: rgb(160 105 20); --rp-bad: rgb(185 40 50);
+       max-width: 880px; margin: 20px auto; padding: 0 16px; line-height: 1.45; }
+.rp a { color: var(--rp-link); }
+.rp .btn { border: 1px solid var(--rp-line-strong); background: var(--rp-raise); color: #fff; border-radius: 8px; padding: 8px 16px; font-size: 0.9em; cursor: pointer; }
+.rp .btn:hover { opacity: .85; }
+.rp input[type=text], .rp input[type=date], .rp select, .rp textarea { background: var(--rp-tile); border: 1px solid var(--rp-line-strong); border-radius: 6px; padding: 7px 10px; color: #fff; width: 100%; color-scheme: dark; }
+.rp input[type=text], .rp input[type=date], .rp select { height: 38px; }
+.rp h2 .rp-badge { font-size: 0.5em; }
+.rp input:focus, .rp select:focus, .rp textarea:focus { outline: none; border-color: var(--rp-accent); }
+.rp h2 { margin: 0; font-size: 1.5em; }
+.rp h3 { margin: 0 0 4px; font-size: 1.1em; }
+.rp p { margin: 6px 0; }
+.rp .rp-muted { color: var(--rp-muted); font-size: 0.88em; }
+.rp .rp-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+.rp .rp-chip { display: inline-flex; gap: 6px; align-items: center; border: 1px solid var(--rp-line-strong); border-radius: 999px; padding: 4px 12px; font-size: 0.85em; color: #fff; text-decoration: none; white-space: nowrap; }
+.rp .rp-chip:hover { border-color: var(--rp-accent); }
+.rp section { border: 1px solid var(--rp-line); border-radius: 8px; padding: 18px 20px; margin: 0 0 18px; background: var(--rp-bg); }
+.rp .rp-step { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; background: var(--rp-raise); align-items: center; justify-content: center; font-size: 0.8em; margin-right: 8px; }
+.rp .rp-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin: 12px 0 16px; }
+.rp .rp-kpi { background: var(--rp-tile); border-radius: 8px; padding: 14px 16px; }
+.rp .rp-kpi .rp-label { font-size: 0.8em; color: var(--rp-muted); text-transform: uppercase; letter-spacing: .04em; }
+.rp .rp-kpi .rp-value { white-space: nowrap; font-size: 1.4em; font-weight: 600; margin: 2px 0; font-variant-numeric: tabular-nums; }
+.rp .rp-kpi .rp-unit { font-size: 0.6em; font-weight: normal; color: var(--rp-muted); }
+.rp .rp-bar { height: 6px; border-radius: 3px; background: var(--rp-raise); overflow: hidden; margin-top: 8px; }
+.rp .rp-bar > span { display: block; height: 100%; background: var(--rp-accent); }
+.rp .rp-badge { display: inline-block; font-size: 0.72em; border-radius: 4px; padding: 1px 7px; vertical-align: middle; margin-left: 6px; }
+.rp .rp-badge.complete, .rp .rp-pill.valued { background: var(--rp-ok); }
+.rp .rp-badge.partial, .rp .rp-pill.missing { background: var(--rp-warn); }
+.rp .rp-pill { display: inline-block; font-size: 0.78em; border-radius: 999px; padding: 1px 9px; background: var(--rp-raise); white-space: nowrap; }
+.rp table { font-size: 0.85em; }
+.rp td, .rp th { padding: 9px 10px; }
+.rp td.num, .rp th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.rp .rp-txid { font-family: monospace; }
+.rp .rp-msg { border-radius: 6px; padding: 9px 12px; margin: 10px 0; font-size: 0.9em; }
+.rp .rp-ok { background: #1f4029; border: 1px solid #2f6b3d; }
+.rp .rp-err { background: #4a1f26; border: 1px solid var(--rp-bad); }
+.rp .rp-hint { background: var(--rp-tile); border-left: 3px solid var(--rp-warn); padding: 9px 12px; border-radius: 4px; font-size: 0.9em; margin: 10px 0; }
+.rp .rp-options { display: grid; gap: 8px; margin: 10px 0; }
+.rp .rp-option { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--rp-line); border-radius: 6px; padding: 10px 12px; cursor: pointer; }
+.rp .rp-option:has(input:checked) { border-color: var(--rp-accent); background: var(--rp-tile); }
+.rp .rp-option input[type=radio] { width: auto; margin-top: 4px; }
+.rp .rp-option .rp-ack { display: none; margin-top: 8px; font-size: 0.85em; }
+.rp .rp-option:has(input:checked) .rp-ack { display: flex; gap: 8px; align-items: flex-start; }
+.rp .rp-ack input { width: auto; margin-top: 3px; }
+.rp details.rp-panel { border: 1px solid var(--rp-line); border-radius: 6px; margin: 10px 0; }
+.rp details.rp-panel > summary { cursor: pointer; padding: 12px 14px; display: flex; justify-content: space-between; gap: 10px; list-style: none; }
+.rp details.rp-panel > summary::-webkit-details-marker { display: none; }
+.rp details.rp-panel > summary::before { content: "▸"; margin-right: 8px; color: var(--rp-muted); }
+.rp details.rp-panel[open] > summary::before { content: "▾"; }
+.rp details.rp-panel > summary .rp-title { flex: 1; font-weight: 600; }
+.rp .rp-body { padding: 4px 16px 16px; border-top: 1px solid var(--rp-line); }
+.rp .rp-sub { margin-top: 16px; }
+.rp .rp-sub h4 { margin: 0 0 6px; font-size: 0.95em; }
+.rp .rp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; align-items: end; }
+.rp label.rp-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.82em; color: var(--rp-text2); }
+.rp .rp-actions { display: flex; gap: 10px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+.rp .rp-actions .btn { width: auto; display: inline-flex; }
+.rp .btn.rp-primary { background: var(--rp-accent); }
+.rp .btn.rp-primary { border-color: var(--rp-accent); }
+.rp .rp-confirm { border: 1px solid var(--rp-warn); border-radius: 6px; padding: 12px 14px; margin-top: 12px; background: var(--rp-tile); }
+.rp .rp-confirm table { margin: 8px 0; }
+.rp .rp-onoff { font-size: 0.8em; border-radius: 4px; padding: 1px 7px; background: var(--rp-raise); }
+.rp .rp-onoff.on { background: var(--rp-ok); }
+.rp textarea { font-family: monospace; font-size: 0.85em; }
+.rp ul.rp-facts { margin: 6px 0; padding-left: 18px; font-size: 0.85em; color: var(--rp-muted); }
+@media (max-width: 600px) { .rp section { padding: 14px; } .rp .rp-hide-sm { display: none; } }
+</style>
+
+<div class="rp">
+    <div class="rp-head">
+        <div>
+            <h2>Realized Price <span class="rp-badge partial">preview</span></h2>
+            <p class="rp-muted">USD/BTC rate on the day each unspent output confirmed. Not your purchase price or tax cost basis.</p>
+        </div>
+        <a class="rp-chip" href="#rp-source" title="{{ valuation_label }}">Source: <strong>{{ source_name }}</strong> · change</a>
+    </div>
+    {{ status('top') }}
+
+    {# ---------- 1. Result ---------- #}
+    <section id="rp-summary">
+        {{ status('summary') }}
+        {% if not display_enabled %}
+            <h3>Valuation is hidden for this wallet</h3>
+            <p class="rp-muted">Showing it only reads rates stored on this machine. It never requests prices.</p>
+            <form method="post" action="{{ self_url }}#rp-summary" class="rp-actions">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="action" value="display">
+                <button class="btn rp-primary" type="submit" name="enabled" value="{{ 'off' if display_enabled else 'on' }}">Show valuation</button>
+            </form>
+        {% elif result %}
+            {% set complete = result.realized_price is not none %}
+            {% set price = result.realized_price if complete else result.partial_realized_price %}
+            <div class="rp-kpis">
+                <div class="rp-kpi">
+                    <div class="rp-label">Realized price
+                        <span class="rp-badge {{ 'complete' if complete else 'partial' }}" data-rp-kind="{{ 'complete' if complete else 'partial' }}">{{ 'complete' if complete else 'partial' }}</span></div>
+                    <div class="rp-value"><span data-rp="price">{{ usd(price) }}</span> <span class="rp-unit">USD/BTC</span></div>
+                    <div class="rp-muted">BTC-weighted{% if not complete %}, valued outputs only{% endif %}</div>
+                </div>
+                <div class="rp-kpi">
+                    <div class="rp-label">Realized value</div>
+                    <div class="rp-value"><span data-rp="value">{{ usd(result.partial_realized_value) }}</span> <span class="rp-unit">USD</span></div>
+                    <div class="rp-muted">{{ btc(result.valued_btc) }} BTC valued</div>
+                </div>
+                <div class="rp-kpi">
+                    <div class="rp-label">Coverage</div>
+                    <div class="rp-value"><span data-rp="coverage">{{ '%.1f' % (result.coverage * 100) if result.coverage is not none else '—' }}</span> <span class="rp-unit">%</span></div>
+                    <div class="rp-muted">{{ btc(result.valued_btc) }} of {{ btc(result.confirmed_btc) }} confirmed BTC{% if result.pending_btc %} · {{ btc(result.pending_btc) }} BTC pending{% endif %}</div>
+                    <div class="rp-bar"><span style="width: {{ (result.coverage * 100) if result.coverage is not none else 0 }}%"></span></div>
+                </div>
+            </div>
+            {% if result.missing_btc %}
+            <p class="rp-hint">{{ btc(result.missing_btc) }} BTC have no rate for their block day in <strong>{{ source_name }}</strong>. Missing days are never filled from another source — add them under <a href="#rp-data">Rate data</a>.</p>
+            {% elif result.pending_btc %}
+            <p class="rp-muted">Pending outputs get a rate once confirmed; until then the price is partial.</p>
+            {% endif %}
+            <table>
+                <thead><tr><th>Output</th><th class="num">BTC</th><th>Block day (UTC)</th><th class="num">USD/BTC</th><th class="num">USD</th><th>Status</th></tr></thead>
+                <tbody>{% for row in details %}
+                <tr><td><span class="rp-txid" title="{{ row.txid }}:{{ row.vout }}">{{ row.txid[:8] }}…{{ row.txid[-4:] }}:{{ row.vout }}</span>{% if row.locked %} <span class="rp-pill">locked</span>{% endif %}</td>
+                    <td class="num">{{ btc(row.amount_btc) }}</td><td>{{ row.day or '—' }}</td>
+                    <td class="num">{{ usd(row.rate) }}</td><td class="num">{{ usd(row.value) }}</td>
+                    <td>{% if row.status == 'valued' %}<span class="rp-pill valued">Valued</span>{% elif row.status == 'pending' %}<span class="rp-pill">Pending</span>{% else %}<span class="rp-pill missing">No rate</span>{% endif %}</td></tr>
+                {% endfor %}</tbody>
+            </table>
+            <p class="rp-muted">All unspent outputs, including locked ones. Rates: <span title="{{ valuation_label }}">{{ source_name }}</span>.</p>
+            <form method="post" action="{{ self_url }}#rp-summary" class="rp-actions">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="action" value="display">
+                <button class="btn" type="submit" name="enabled" value="{{ 'off' if display_enabled else 'on' }}">Hide valuation</button>
+            </form>
+        {% else %}
+            <h3>Valuation unavailable</h3>
+            <form method="post" action="{{ self_url }}#rp-summary" class="rp-actions">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="action" value="display">
+                <button class="btn" type="submit" name="enabled" value="{{ 'off' if display_enabled else 'on' }}">Hide valuation</button>
+            </form>
+        {% endif %}
+    </section>
+
+    {# ---------- 2. Source ---------- #}
+    <section id="rp-source">
+        <h3><span class="rp-step">1</span>Price source</h3>
+        <p class="rp-muted">Which rates value this wallet. Changing it never fetches prices.</p>
+        {{ status('source') }}
+        <form method="post" action="{{ self_url }}#rp-source">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="action" value="select_series">
+            <div class="rp-options" role="radiogroup" aria-label="Valuation series">
+                <label class="rp-option"><input type="radio" name="series" value="manual" {% if selected_series is none %}checked{% endif %}>
+                    <span><strong>Manual rates</strong><br><span class="rp-muted">Your own daily USD rates (A below).</span></span></label>
+                {% for source, currency, convention in available_series %}
+                <label class="rp-option"><input type="radio" name="series" value="{{ [source, currency, convention]|tojson|forceescape }}" {% if selected_series == (source, currency, convention) %}checked{% endif %}>
+                    <span><strong>{{ source }}</strong> · {{ currency }}<br><span class="rp-muted">Imported history (B), your manual rates win on matching days.</span></span></label>
+                {% endfor %}
+                <label class="rp-option"><input type="radio" name="series" value="bitstamp" {% if selected_series == 'bitstamp' %}checked{% endif %}>
+                    <span><strong>Bitstamp daily close</strong> <span class="rp-badge partial">provisional</span><br>
+                        <span class="rp-muted">Downloaded candles plus your Bitstamp corrections (C). No fallback to other rates.</span>
+                        <span class="rp-ack"><input type="checkbox" name="ack_bitstamp" value="yes" {% if selected_series == 'bitstamp' %}checked{% endif %}>
+                            <span>I understand Bitstamp's day boundary is unverified and missing days stay empty.</span></span></span></label>
+            </div>
+            {% if not available_series %}<p class="rp-muted">Import a history (B) to use it as a source.</p>{% endif %}
+            <div class="rp-actions"><button class="btn rp-primary" type="submit">Use this source</button></div>
+        </form>
+    </section>
+
+    {# ---------- 3. Rate data ---------- #}
+    <section id="rp-data">
+        <h3><span class="rp-step">2</span>Rate data</h3>
+        <p class="rp-muted">Stored on this machine. Each block feeds one source above.</p>
+
+        {# A: manual #}
+        <details class="rp-panel" id="rp-manual" {% if msg_section == 'manual' or correction_preview %}open{% endif %}>
+            <summary><span class="rp-title">A · Manual rates</span><span class="rp-muted rp-hide-sm">used by: Manual rates, imported history</span></summary>
+            <div class="rp-body">
+                {{ status('manual', correction_preview) }}
+                <div class="rp-sub">
+                    <h4>Import daily rates</h4>
+                    <form method="post" action="{{ self_url }}#rp-manual">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="action" value="import">
+                        <label class="rp-field" for="rates_csv">CSV · header <code>currency,day,rate</code> · day = UTC block day
+                            <textarea id="rates_csv" name="rates_csv" rows="4" required placeholder="currency,day,rate&#10;USD,2024-01-01,42000.25"></textarea></label>
+                        <div class="rp-actions"><button class="btn rp-primary" type="submit">Import</button>
+                            <span class="rp-muted">Adds new days only. To change a day, use “Correct one day”.</span></div>
+                    </form>
+                </div>
+                <div class="rp-sub">
+                    <h4>Correct one day</h4>
+                    <form method="post" action="{{ self_url }}#rp-manual">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="action" value="preview_correction">
+                        <div class="rp-grid">
+                            <label class="rp-field" for="correction_day">UTC day<input id="correction_day" name="day" type="date" required></label>
+                            <label class="rp-field" for="correction_rate">New USD/BTC<input id="correction_rate" name="rate" type="text" inputmode="decimal" required></label>
+                            <label class="rp-field" for="correction_note">Note (optional)<input id="correction_note" name="note" type="text" maxlength="500"></label>
+                        </div>
+                        <div class="rp-actions"><button class="btn" type="submit">Preview change</button></div>
+                    </form>
+                    {% if correction_preview %}
+                    <div class="rp-confirm">
+                        <strong>Confirm change for {{ correction_preview.day }}</strong>
+                        <table><tbody>
+                            <tr><td>Current</td><td class="num" data-rp="old">{{ correction_preview.old }}</td></tr>
+                            <tr><td>New</td><td class="num" data-rp="new">{{ correction_preview.new }}</td></tr>
+                            <tr><td>Note</td><td>{{ correction_preview.note or '—' }}</td></tr>
+                        </tbody></table>
+                        <form method="post" action="{{ self_url }}#rp-manual" class="rp-actions">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <input type="hidden" name="action" value="confirm_correction">
+                            <input type="hidden" name="correction_token" value="{{ correction_preview.token }}">
+                            <button class="btn rp-primary" type="submit">Confirm and log</button>
+                            <a href="{{ self_url }}#rp-manual">Cancel</a>
+                            <span class="rp-muted">Valid 10 min · old value kept in audit log</span>
+                        </form>
+                    </div>
+                    {% endif %}
+                </div>
+                <p class="rp-muted rp-sub">Private to your Specter account, shared across your wallets.</p>
+            </div>
+        </details>
+
+        {# B: history #}
+        <details class="rp-panel" id="rp-history" {% if msg_section == 'history' or history_preview %}open{% endif %}>
+            <summary><span class="rp-title">B · Imported price history</span><span class="rp-muted rp-hide-sm">used by: imported history source</span></summary>
+            <div class="rp-body">
+                {{ status('history', history_preview) }}
+                <p class="rp-muted">Bring your own complete daily history. Nothing is bundled and gaps are reported, not filled.</p>
+                <form method="post" action="{{ self_url }}#rp-history">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="action" value="preview_history">
+                    <div class="rp-grid">
+                        <label class="rp-field" for="history_source">Name<input id="history_source" name="history_source" type="text" required maxlength="1000"></label>
+                        <label class="rp-field" for="history_provenance">Origin (URL / version)<input id="history_provenance" name="history_provenance" type="text" required maxlength="1000"></label>
+                        <label class="rp-field" for="history_license">License<input id="history_license" name="history_license" type="text" required maxlength="1000"></label>
+                        <label class="rp-field" for="history_convention">Each rate is a
+                            <select id="history_convention" name="history_convention"><option value="{{ history_convention }}">{{ history_convention }}</option></select></label>
+                    </div>
+                    <label class="rp-field rp-sub" for="history_csv">CSV · header <code>day,currency,rate</code> · max 8 MiB
+                        <textarea id="history_csv" name="history_csv" rows="4" required placeholder="day,currency,rate&#10;2011-01-01,USD,0.30"></textarea></label>
+                    <div class="rp-actions"><button class="btn" type="submit">Check file</button><span class="rp-muted">Nothing is saved yet.</span></div>
+                </form>
+                {% if history_preview %}
+                {% set h = history_preview.report %}
+                <div class="rp-confirm">
+                    <strong>Import “{{ h.source }}”?</strong>
+                    <table><tbody>
+                        <tr><td>Range</td><td>{{ h.first_day }} – {{ h.last_day }} ({{ h.rows }} days)</td></tr>
+                        <tr><td>Missing days</td><td data-rp="gaps">{{ h.gaps|length }}</td></tr>
+                        <tr><td>Currency · observation</td><td>{{ h.currency }} · {{ h.convention }}</td></tr>
+                        <tr><td>Origin · license</td><td>{{ history_preview.provenance }} · {{ history_preview.license }}</td></tr>
+                    </tbody></table>
+                    {% if h.gaps %}<details><summary>Show missing days</summary><p class="rp-muted">{{ h.gaps|join(', ') }}</p></details>{% endif %}
+                    <form method="post" action="{{ self_url }}#rp-history" class="rp-actions">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="action" value="confirm_history">
+                        <input type="hidden" name="history_token" value="{{ history_preview.token }}">
+                        <input type="hidden" name="history_source" value="{{ history_preview.source }}">
+                        <input type="hidden" name="history_provenance" value="{{ history_preview.provenance }}">
+                        <input type="hidden" name="history_license" value="{{ history_preview.license }}">
+                        <input type="hidden" name="history_convention" value="{{ history_preview.convention }}">
+                        <textarea name="history_csv" hidden>{{ history_preview.csv }}</textarea>
+                        <button class="btn rp-primary" type="submit">Import series</button>
+                        <a href="{{ self_url }}#rp-history">Cancel</a>
+                        <span class="rp-muted">Imported series can't be changed later.</span>
+                    </form>
+                </div>
+                {% endif %}
+            </div>
+        </details>
+
+        {# C: Bitstamp #}
+        <details class="rp-panel" id="rp-bitstamp" {% if msg_section == 'bitstamp' or bitstamp_preview %}open{% endif %}>
+            <summary><span class="rp-title">C · Bitstamp candles</span>
+                <span class="rp-onoff {{ 'on' if provider_enabled else '' }}">download {{ 'allowed' if provider_enabled else 'off' }}</span></summary>
+            <div class="rp-body">
+                {{ status('bitstamp', bitstamp_preview) }}
+                <div class="rp-sub">
+                    <h4>Download from Bitstamp</h4>
+                    <p class="rp-muted">Only you start a download. Bitstamp sees your IP (unless only-Tor is on) and the dates you enter, never wallet data.</p>
+                    <form method="post" action="{{ self_url }}#rp-bitstamp" class="rp-actions">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="action" value="provider_consent">
+                        <button class="btn {{ '' if provider_enabled else 'rp-primary' }}" type="submit" name="enabled" value="{{ 'off' if provider_enabled else 'on' }}">{{ 'Turn off downloads' if provider_enabled else 'Allow downloads' }}</button>
+                        <span class="rp-muted">{{ 'Saved candles stay usable offline.' if provider_enabled else 'Allowing alone sends nothing.' }}</span>
+                    </form>
+                    {% if provider_enabled %}
+                    <form method="post" action="{{ self_url }}#rp-bitstamp">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="action" value="refresh_bitstamp">
+                        <div class="rp-grid rp-sub">
+                            <label class="rp-field" for="provider_first">From (UTC day)<input id="provider_first" name="first_day" type="date" required></label>
+                            <label class="rp-field" for="provider_last">To (before today)<input id="provider_last" name="last_day" type="date" required></label>
+                        </div>
+                        <div class="rp-actions"><button class="btn rp-primary" type="submit">Download missing candles</button>
+                            <span class="rp-muted">Max 1001 days · only gaps are fetched</span></div>
+                    </form>
+                    {% endif %}
+                </div>
+                <div class="rp-sub">
+                    <h4>Correct or add one Bitstamp day</h4>
+                    <p class="rp-muted">Offline. Applies only to the Bitstamp source; later downloads won't overwrite it.</p>
+                    <form method="post" action="{{ self_url }}#rp-bitstamp">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="action" value="preview_bitstamp">
+                        <div class="rp-grid">
+                            <label class="rp-field" for="bitstamp_day">Candle day<input id="bitstamp_day" name="day" type="date" required></label>
+                            <label class="rp-field" for="bitstamp_rate">USD/BTC close<input id="bitstamp_rate" name="rate" type="text" inputmode="decimal" required></label>
+                            <label class="rp-field" for="bitstamp_note">Source / reason (optional)<input id="bitstamp_note" name="note" type="text" maxlength="500"></label>
+                        </div>
+                        <div class="rp-actions"><button class="btn" type="submit">Preview change</button></div>
+                    </form>
+                    {% if bitstamp_preview %}
+                    <div class="rp-confirm">
+                        <strong>Confirm Bitstamp value for {{ bitstamp_preview.day }}</strong>
+                        <table><tbody>
+                            <tr><td>Currently used</td><td class="num" data-rp="old">{{ bitstamp_preview.old if bitstamp_preview.old is not none else 'missing' }}</td></tr>
+                            <tr><td>Downloaded candle</td><td class="num" data-rp="base">{{ bitstamp_preview.base if bitstamp_preview.base is not none else 'missing' }}</td></tr>
+                            <tr><td>New</td><td class="num" data-rp="new">{{ bitstamp_preview.new }}</td></tr>
+                            <tr><td>Note</td><td>{{ bitstamp_preview.note or '—' }}</td></tr>
+                        </tbody></table>
+                        <form method="post" action="{{ self_url }}#rp-bitstamp" class="rp-actions">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <input type="hidden" name="action" value="confirm_bitstamp">
+                            <input type="hidden" name="bitstamp_token" value="{{ bitstamp_preview.token }}">
+                            <button class="btn rp-primary" type="submit">Confirm and log</button>
+                            <a href="{{ self_url }}#rp-bitstamp">Cancel</a>
+                            <span class="rp-muted">Valid 10 min · downloaded candle stays unchanged</span>
+                        </form>
+                    </div>
+                    {% endif %}
+                </div>
+                <details class="rp-sub"><summary class="rp-muted">Limits of Bitstamp data</summary>
+                    <ul class="rp-facts">
+                        <li>Daily OHLC close from <code>www.bitstamp.net</code>; its day boundary is observed, not guaranteed.</li>
+                        <li>Kept separate from manual rates and imported history; never mixed.</li>
+                        <li>A failed download saves nothing. Check Bitstamp's terms before use.</li>
+                    </ul></details>
+            </div>
+        </details>
+    </section>
 </div>
 {% endblock %}
