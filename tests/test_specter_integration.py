@@ -44,6 +44,8 @@ class SpecterIntegrationTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 302)
                 self.assertIn("/auth/login", response.location)
                 app.config["LOGIN_DISABLED"] = True  # Specter's test-mode admin login
+                # Plugin chooser needs sort_priority and icon on every extension.
+                self.assertEqual(client.get("/services/choose").status_code, 200)
                 for headers in ({}, {"Accept": "application/json"}):
                     for alias in ("demo", "foreign"):
                         self.assertEqual(
