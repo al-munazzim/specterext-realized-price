@@ -54,8 +54,8 @@ class SpecterIntegrationTests(unittest.TestCase):
                 admin.wallet_manager.wallets["demo"] = SimpleNamespace(alias="demo", name="Demo", full_utxo=[])
                 response = client.get(url)
                 self.assertEqual(response.status_code, 200)
-                self.assertIn(b"Offline manual UTC-day rates", response.data)
-                self.assertIn(b'Enable local display preference', response.data)
+                self.assertIn(b"Realized Price", response.data)
+                self.assertIn(b'>Show valuation<', response.data)
                 self.assertEqual(client.get("/svc/realized_price/wallet/foreign/realized-price").status_code, 404)
                 self.assertEqual(client.post(url, data={"rates_csv": "currency,day,rate\nUSD,2024-01-01,42\n"}).status_code, 302)
                 from al_munazzim.specterext.realized_price.account_rates import account_rate_db
@@ -145,14 +145,14 @@ class SpecterIntegrationTests(unittest.TestCase):
                 good = client.post(url, data={"csrf_token": csrf, "rates_csv": "currency,day,rate\nUSD,2024-01-01,42\n"})
                 self.assertEqual(good.status_code, 200)
                 self.assertIn(b"Imported 1 local daily rates", good.data)
-                self.assertIn(b'Enable local display preference', good.data)
+                self.assertIn(b'>Show valuation<', good.data)
                 consent = Path(data) / "extensions/realized_price/display-consent/consent.sqlite3"
                 self.assertFalse(consent.exists())
                 self.assertEqual(client.post(url, data={"action": "display", "enabled": "on"}).status_code, 302)
                 self.assertFalse(consent.exists())
                 enabled = client.post(url, data={"csrf_token": csrf, "action": "display", "enabled": "on"})
                 self.assertEqual(enabled.status_code, 200)
-                self.assertIn(b'Disable local display preference', client.get(url).data)
+                self.assertIn(b'>Hide valuation<', client.get(url).data)
                 from datetime import datetime, timezone
                 blocktime = int(datetime(2024, 1, 1, tzinfo=timezone.utc).timestamp())
                 admin.wallet_manager.wallets["demo"].full_utxo = [
@@ -165,21 +165,21 @@ class SpecterIntegrationTests(unittest.TestCase):
                 ]
                 view = client.get(url)
                 self.assertEqual(view.status_code, 200)
-                self.assertIn(b"Partial realized value: 84 USD", view.data)
-                self.assertIn(b"2 / 3 confirmed BTC", view.data)
-                self.assertIn(b"rate unavailable", view.data)
-                self.assertIn(b"(locked)", view.data)
-                self.assertIn(b"Complete BTC-weighted rate: \xe2\x80\x94", view.data)
+                self.assertIn(b'data-rp="value">84.00<', view.data)
+                self.assertIn(b"2 of 3 confirmed BTC", view.data)
+                self.assertIn(b">No rate<", view.data)
+                self.assertIn(b">locked<", view.data)
+                self.assertIn(b'data-rp-kind="partial"', view.data)
                 self.assertEqual(consent.stat().st_mode & 0o077, 0)
                 admin.wallet_manager.wallets["other"] = SimpleNamespace(alias="other", name="Other")
-                self.assertIn(b'Enable local display preference', client.get(
+                self.assertIn(b'>Show valuation<', client.get(
                     "/svc/realized_price/wallet/other/realized-price").data)
                 from al_munazzim.specterext.realized_price.display_consent import display_enabled
                 self.assertFalse(display_enabled(data, "another-user", "demo"))
                 self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "display", "enabled": "yes"}).status_code, 400)
                 self.assertTrue(display_enabled(data, admin.id, "demo"))
                 self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "display", "enabled": "off"}).status_code, 200)
-                self.assertIn(b'Enable local display preference', client.get(url).data)
+                self.assertIn(b'>Show valuation<', client.get(url).data)
                 db = Path(account_rate_db(data, "realized_price", str(admin.id)))
                 self.assertEqual(db.stat().st_mode & 0o077, 0)
                 self.assertEqual(db.parent.stat().st_mode & 0o077, 0)
@@ -204,8 +204,8 @@ class SpecterIntegrationTests(unittest.TestCase):
                 correction = client.post(url, data={"csrf_token": csrf, "action": "preview_correction",
                                                     "day": "2024-01-01", "rate": "99.25", "note": "own CSV"})
                 self.assertEqual(correction.status_code, 200)
-                self.assertIn(b"old 42 USD/BTC", correction.data)
-                self.assertIn(b"proposed 99.25 USD/BTC", correction.data)
+                self.assertIn(b'data-rp="old">42<', correction.data)
+                self.assertIn(b'data-rp="new">99.25<', correction.data)
                 token = re.search(rb'name="correction_token" value="([^"]+)"', correction.data).group(1).decode()
                 with sqlite3.connect(db) as conn:
                     self.assertEqual(conn.execute("SELECT rate FROM manual_daily_rates WHERE day='2024-01-01'").fetchone()[0], "42")
@@ -253,7 +253,7 @@ class SpecterIntegrationTests(unittest.TestCase):
                 self.assertFalse((Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3").exists())
                 history_view = client.post(url, data={**fields, "action": "preview_history"})
                 self.assertIn(b"2011-01-02", history_view.data)
-                self.assertIn(b"missing days: 1", history_view.data)
+                self.assertIn(b'data-rp="gaps">1<', history_view.data)
                 history_match = re.search(rb'name="history_token" value="([^"]+)"', history_view.data)
                 if history_match is None:
                     self.fail("history preview lacks confirmation token")
@@ -284,7 +284,7 @@ class SpecterIntegrationTests(unittest.TestCase):
                 self.assertEqual(selected_series(data, admin.id, "demo"), ("own-archive", "USD", CONVENTION))
                 self.assertIsNone(selected_series(data, "another-user", "demo"))
                 self.assertIsNone(selected_series(data, admin.id, "other"))
-                self.assertIn(b'Enable local display preference', client.get(url).data)
+                self.assertIn(b'>Show valuation<', client.get(url).data)
                 self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "display", "enabled": "on"}).status_code, 200)
                 from datetime import datetime, timezone
                 day = int(datetime(2011, 1, 1, tzinfo=timezone.utc).timestamp())
@@ -295,19 +295,19 @@ class SpecterIntegrationTests(unittest.TestCase):
                      "blocktime": day + 86400},
                     {"txid": "pending", "vout": 0, "amount": 1.0, "confirmations": 0},
                 ]
-                self.assertIn(b"2 / 3 confirmed BTC", client.get(url).data)
-                self.assertIn(b"rate unavailable", client.get(url).data)
-                self.assertIn(b"Partial realized value: 2 USD", client.get(url).data)
+                self.assertIn(b"2 of 3 confirmed BTC", client.get(url).data)
+                self.assertIn(b">No rate<", client.get(url).data)
+                self.assertIn(b'data-rp="value">2.00<', client.get(url).data)
                 override = client.post(url, data={"csrf_token": csrf, "rates_csv":
                     "currency,day,rate\nUSD,2011-01-01,10\nUSD,2011-01-02,4\n"})
                 self.assertEqual(override.status_code, 200)
-                self.assertIn(b"Partial realized value: 24 USD", client.get(url).data)
-                self.assertIn(b"3 / 3 confirmed BTC", client.get(url).data)
-                self.assertIn(b"partial weighted rate: 8 USD/BTC", client.get(url).data)
+                self.assertIn(b'data-rp="value">24.00<', client.get(url).data)
+                self.assertIn(b"3 of 3 confirmed BTC", client.get(url).data)
+                self.assertIn(b'data-rp="price">8.00<', client.get(url).data)
                 self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "select_series",
                                                          "series": "manual"}).status_code, 200)
                 self.assertIsNone(selected_series(data, admin.id, "demo"))
-                self.assertIn(b"Partial realized value: 24 USD", client.get(url).data)
+                self.assertIn(b'data-rp="value">24.00<', client.get(url).data)
                 self.assertEqual(client.post("/svc/realized_price/wallet/other/realized-price",
                     data={**fields, "action": "confirm_history", "history_token": token}).status_code, 409)
                 self.assertEqual(client.post(url, data={"csrf_token": csrf,
@@ -328,7 +328,7 @@ class SpecterIntegrationTests(unittest.TestCase):
                     self.assertTrue(provider_enabled(data, admin.id, "demo"))
                     self.assertFalse(provider_enabled(data, admin.id, "other"))
                     self.assertFalse(provider_enabled(data, "another-user", "demo"))
-                    self.assertIn(b"Request missing Bitstamp candles", client.get(url).data)
+                    self.assertIn(b"Download missing candles", client.get(url).data)
                     self.assertEqual(client.post(url, data={"action": "refresh_bitstamp",
                         "first_day": "2024-01-01", "last_day": "2024-01-02"}).status_code, 302)
                     self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "refresh_bitstamp",
@@ -402,9 +402,9 @@ class SpecterIntegrationTests(unittest.TestCase):
                     "currency,day,rate\nUSD,2024-01-03,999\nUSD,2024-01-04,888\n"})
                 provider_view = client.get(url)
                 self.assertEqual(provider_view.status_code, 200)
-                self.assertIn(b"Partial realized value: 246.90 USD", provider_view.data)
-                self.assertIn(b"2 / 3 confirmed BTC", provider_view.data)
-                self.assertIn(b"rate unavailable", provider_view.data)
+                self.assertIn(b'data-rp="value">246.90<', provider_view.data)
+                self.assertIn(b"2 of 3 confirmed BTC", provider_view.data)
+                self.assertIn(b">No rate<", provider_view.data)
                 self.assertIn(b"boundary unverified", provider_view.data)
                 session.get.assert_not_called()
                 # Offline missing-day entry and replacement require separate,
@@ -412,7 +412,7 @@ class SpecterIntegrationTests(unittest.TestCase):
                 missing = client.post(url, data={"csrf_token": csrf, "action": "preview_bitstamp",
                     "day": "2024-01-04", "rate": "50", "note": "own Bitstamp archive"})
                 self.assertEqual(missing.status_code, 200)
-                self.assertIn(b"previous effective missing", missing.data)
+                self.assertIn(b'data-rp="old">missing<', missing.data)
                 match = re.search(rb'name="bitstamp_token" value="([^"]+)"', missing.data)
                 assert match is not None
                 token = match.group(1).decode()
@@ -422,17 +422,17 @@ class SpecterIntegrationTests(unittest.TestCase):
                     "bitstamp_token": token}).status_code, 200)
                 self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "confirm_bitstamp",
                     "bitstamp_token": token}).status_code, 409)
-                self.assertIn(b"Partial realized value: 296.90 USD", client.get(url).data)
+                self.assertIn(b'data-rp="value">296.90<', client.get(url).data)
                 correction = client.post(url, data={"csrf_token": csrf, "action": "preview_bitstamp",
                     "day": day, "rate": "200", "note": "corrected candle"})
                 self.assertEqual(correction.status_code, 200)
-                self.assertIn(b"previous effective 123.45 USD/BTC", correction.data)
+                self.assertIn(b'data-rp="old">123.45<', correction.data)
                 match = re.search(rb'name="bitstamp_token" value="([^"]+)"', correction.data)
                 assert match is not None
                 token2 = match.group(1).decode()
                 self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "confirm_bitstamp",
                     "bitstamp_token": token2}).status_code, 200)
-                self.assertIn(b"Partial realized value: 450 USD", client.get(url).data)
+                self.assertIn(b'data-rp="value">450.00<', client.get(url).data)
                 from al_munazzim.specterext.realized_price.account_rates import account_rate_db
                 with sqlite3.connect(account_rate_db(data, "realized_price", admin.id)) as conn:
                     self.assertEqual(conn.execute("SELECT day,old_rate,new_rate,provider_close,note "
@@ -444,7 +444,7 @@ class SpecterIntegrationTests(unittest.TestCase):
                         (day,)).fetchone()[0], "123.45")
                 client.post(url, data={"csrf_token": csrf, "action": "provider_consent", "enabled": "off"})
                 self.assertFalse(provider_enabled(data, admin.id, "demo"))
-                self.assertIn(b"Partial realized value: 450 USD", client.get(url).data)
+                self.assertIn(b'data-rp="value">450.00<', client.get(url).data)
                 with sqlite3.connect(Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3") as conn:
                     conn.execute("UPDATE bitstamp_daily_candles SET close='NaN' WHERE day='2024-01-03'")
                 self.assertEqual(client.get(url).status_code, 500)
@@ -452,7 +452,7 @@ class SpecterIntegrationTests(unittest.TestCase):
                     conn.execute("UPDATE bitstamp_daily_candles SET close='123.45' WHERE day='2024-01-03'")
                 self.assertEqual(client.post(url, data={"csrf_token": csrf, "action": "select_series",
                     "series": "manual"}).status_code, 200)
-                self.assertIn(b"Partial realized value: 2886 USD", client.get(url).data)
+                self.assertIn(b'data-rp="value">2,886.00<', client.get(url).data)
                 self.assertEqual(selected_series(data, admin.id, "demo"), None)
                 session.get.assert_not_called()
 
