@@ -1,0 +1,29 @@
+name: Independent BTC/USD mirror freshness alarm
+
+on:
+  schedule:
+    - cron: '37 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check-mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check scheduled publication AND live Pages CSV
+        id: check
+        run: python3 scripts/check_btc_usd_mirror.py
+      - name: Notify issue subscribers on failed scheduled check
+        if: ${{ failure() && github.event_name == 'schedule' && steps.check.outcome == 'failure' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: al-munazzim/specterext-realized-price
+          RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh issue comment 32 --body "@k9ert BTC/USD mirror alarm: publisher schedule or Pages freshness check failed. Diagnose the independent watchdog run: ${RUN_URL}. Do not assume the CSV is current."
