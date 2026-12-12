@@ -76,22 +76,22 @@ with tempfile.TemporaryDirectory(prefix="realized-multi-") as data:
         for client, csrf_token in ((a, at), (b, bt)):
             assert client.post(url, data={"action": "select_series", "series": choice, "csrf_token": csrf_token}).status_code == 200
             assert client.post(url, data={"action": "display", "enabled": "on", "csrf_token": csrf_token}).status_code == 200
-            assert b"Partial realized value: 10 USD" in client.get(url).data
+            assert b'data-rp="value">10.00<' in client.get(url).data
         assert a.post(url, data={"rates_csv": "currency,day,rate\nUSD,2024-01-01,42\n", "csrf_token": at}).status_code == 200
-        assert b"Partial realized value: 42 USD" in a.get(url).data
-        assert b"Partial realized value: 10 USD" in b.get(url).data
+        assert b'data-rp="value">42.00<' in a.get(url).data
+        assert b'data-rp="value">10.00<' in b.get(url).data
         # Unauthorized preview, overwrite, and signed confirmation all fail closed.
         assert b.post(url, data={"action": "preview_correction", "day": "2024-01-01", "rate": "99", "csrf_token": bt}).status_code == 409
         assert b.post(url, data={"rates_csv": "currency,day,rate\nUSD,2024-01-01,99\n", "csrf_token": bt}).status_code == 200
-        assert b"Partial realized value: 99 USD" in b.get(url).data
-        assert b"Partial realized value: 42 USD" in a.get(url).data
+        assert b'data-rp="value">99.00<' in b.get(url).data
+        assert b'data-rp="value">42.00<' in a.get(url).data
         p = a.post(url, data={"action": "preview_correction", "day": "2024-01-01", "rate": "43", "csrf_token": at})
         assert p.status_code == 200
         token = re.search(rb'name="correction_token" value="([^"]+)"', p.data).group(1).decode()
         assert b.post(url, data={"action": "confirm_correction", "correction_token": token, "csrf_token": bt}).status_code == 409
         assert a.post(url, data={"action": "confirm_correction", "correction_token": token, "csrf_token": at}).status_code == 200
-        assert b"Partial realized value: 43 USD" in a.get(url).data
-        assert b"Partial realized value: 99 USD" in b.get(url).data
+        assert b'data-rp="value">43.00<' in a.get(url).data
+        assert b'data-rp="value">99.00<' in b.get(url).data
         assert a.post(url, data={"action": "display", "enabled": "off", "csrf_token": at}).status_code == 200
         assert not display_enabled(data, "alice", "demo") and display_enabled(data, "bob", "demo")
     assert not attempts, attempts

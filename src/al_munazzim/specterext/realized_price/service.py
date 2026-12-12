@@ -6,7 +6,7 @@ from cryptoadvance.specter.services.service import Extension, devstatus_alpha
 class RealizedPriceExtension(Extension):
     id = "realized_price"
     name = "Realized Price (preview)"
-    desc = "Wallet tab: UTXO value at confirmation-day USD rates (local or Bitstamp)."
+    desc = "Wallet tab: UTXO value at confirmation-day USD rates (local CSV or manual)."
     has_blueprint = True
     blueprint_module = "al_munazzim.specterext.realized_price.controller"
     isolated_client = False
