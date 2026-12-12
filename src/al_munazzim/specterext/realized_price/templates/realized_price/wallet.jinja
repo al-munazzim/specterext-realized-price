@@ -9,13 +9,10 @@
 {% set act = request.form.get('action', 'import') if request.method == 'POST' else '' %}
 {% set sections = {'display': 'summary', 'select_series': 'source',
                    'import': 'manual', 'preview_correction': 'manual', 'confirm_correction': 'manual',
-                   'preview_history': 'history', 'confirm_history': 'history',
-                   'provider_consent': 'bitstamp', 'refresh_bitstamp': 'bitstamp',
-                   'preview_bitstamp': 'bitstamp', 'confirm_bitstamp': 'bitstamp'} %}
+                   'preview_history': 'history', 'confirm_history': 'history'} %}
 {% set msg_section = sections.get(act, 'top') if import_message else '' %}
 {% macro status(section, preview=none) %}{% if msg_section == section and not (preview and (message_status or 200) < 400) %}<p role="status" class="rp-msg {{ 'rp-err' if message_status and message_status >= 400 else 'rp-ok' }}">{{ import_message }}</p>{% endif %}{% endmacro %}
-{% set source_name = 'Bitstamp daily close' if selected_series == 'bitstamp'
-                     else ('Manual rates' if selected_series is none else selected_series[0] + ' history') %}
+{% set source_name = 'Manual rates' if selected_series is none else selected_series[0] + ' history' %}
 
 <style>
 .rp { --rp-bg: rgb(20 21 26); --rp-tile: rgb(27 28 33); --rp-raise: rgb(44 45 49); --rp-line: rgb(44 45 49);
@@ -61,9 +58,6 @@
 .rp .rp-option { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--rp-line); border-radius: 6px; padding: 10px 12px; cursor: pointer; }
 .rp .rp-option:has(input:checked) { border-color: var(--rp-accent); background: var(--rp-tile); }
 .rp .rp-option input[type=radio] { width: auto; margin-top: 4px; }
-.rp .rp-option .rp-ack { display: none; margin-top: 8px; font-size: 0.85em; }
-.rp .rp-option:has(input:checked) .rp-ack { display: flex; gap: 8px; align-items: flex-start; }
-.rp .rp-ack input { width: auto; margin-top: 3px; }
 .rp details.rp-panel { border: 1px solid var(--rp-line); border-radius: 6px; margin: 10px 0; }
 .rp details.rp-panel > summary { cursor: pointer; padding: 12px 14px; display: flex; justify-content: space-between; gap: 10px; list-style: none; }
 .rp details.rp-panel > summary::-webkit-details-marker { display: none; }
@@ -81,10 +75,7 @@
 .rp .btn.rp-primary { border-color: var(--rp-accent); }
 .rp .rp-confirm { border: 1px solid var(--rp-warn); border-radius: 6px; padding: 12px 14px; margin-top: 12px; background: var(--rp-tile); }
 .rp .rp-confirm table { margin: 8px 0; }
-.rp .rp-onoff { font-size: 0.8em; border-radius: 4px; padding: 1px 7px; background: var(--rp-raise); }
-.rp .rp-onoff.on { background: var(--rp-ok); }
 .rp textarea { font-family: monospace; font-size: 0.85em; }
-.rp ul.rp-facts { margin: 6px 0; padding-left: 18px; font-size: 0.85em; color: var(--rp-muted); }
 @media (max-width: 600px) { .rp section { padding: 14px; } .rp .rp-hide-sm { display: none; } }
 </style>
 
@@ -176,11 +167,6 @@
                 <label class="rp-option"><input type="radio" name="series" value="{{ [source, currency, convention]|tojson|forceescape }}" {% if selected_series == (source, currency, convention) %}checked{% endif %}>
                     <span><strong>{{ source }}</strong> · {{ currency }}<br><span class="rp-muted">Imported history (B), your manual rates win on matching days.</span></span></label>
                 {% endfor %}
-                <label class="rp-option"><input type="radio" name="series" value="bitstamp" {% if selected_series == 'bitstamp' %}checked{% endif %}>
-                    <span><strong>Bitstamp daily close</strong> <span class="rp-badge partial">provisional</span><br>
-                        <span class="rp-muted">Downloaded candles plus your Bitstamp corrections (C). No fallback to other rates.</span>
-                        <span class="rp-ack"><input type="checkbox" name="ack_bitstamp" value="yes" {% if selected_series == 'bitstamp' %}checked{% endif %}>
-                            <span>I understand Bitstamp's day boundary is unverified and missing days stay empty.</span></span></span></label>
             </div>
             {% if not available_series %}<p class="rp-muted">Import a history (B) to use it as a source.</p>{% endif %}
             <div class="rp-actions"><button class="btn rp-primary" type="submit">Use this source</button></div>
@@ -292,75 +278,6 @@
             </div>
         </details>
 
-        {# C: Bitstamp #}
-        <details class="rp-panel" id="rp-bitstamp" {% if msg_section == 'bitstamp' or bitstamp_preview %}open{% endif %}>
-            <summary><span class="rp-title">C · Bitstamp candles</span>
-                <span class="rp-onoff {{ 'on' if provider_enabled else '' }}">download {{ 'allowed' if provider_enabled else 'off' }}</span></summary>
-            <div class="rp-body">
-                {{ status('bitstamp', bitstamp_preview) }}
-                <div class="rp-sub">
-                    <h4>Download from Bitstamp</h4>
-                    <p class="rp-muted">Only you start a download. Bitstamp sees your IP (unless only-Tor is on) and the dates you enter, never wallet data.</p>
-                    <form method="post" action="{{ self_url }}#rp-bitstamp" class="rp-actions">
-                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                        <input type="hidden" name="action" value="provider_consent">
-                        <button class="btn {{ '' if provider_enabled else 'rp-primary' }}" type="submit" name="enabled" value="{{ 'off' if provider_enabled else 'on' }}">{{ 'Turn off downloads' if provider_enabled else 'Allow downloads' }}</button>
-                        <span class="rp-muted">{{ 'Saved candles stay usable offline.' if provider_enabled else 'Allowing alone sends nothing.' }}</span>
-                    </form>
-                    {% if provider_enabled %}
-                    <form method="post" action="{{ self_url }}#rp-bitstamp">
-                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                        <input type="hidden" name="action" value="refresh_bitstamp">
-                        <div class="rp-grid rp-sub">
-                            <label class="rp-field" for="provider_first">From (UTC day)<input id="provider_first" name="first_day" type="date" required></label>
-                            <label class="rp-field" for="provider_last">To (before today)<input id="provider_last" name="last_day" type="date" required></label>
-                        </div>
-                        <div class="rp-actions"><button class="btn rp-primary" type="submit">Download missing candles</button>
-                            <span class="rp-muted">Max 1001 days · only gaps are fetched</span></div>
-                    </form>
-                    {% endif %}
-                </div>
-                <div class="rp-sub">
-                    <h4>Correct or add one Bitstamp day</h4>
-                    <p class="rp-muted">Offline. Applies only to the Bitstamp source; later downloads won't overwrite it.</p>
-                    <form method="post" action="{{ self_url }}#rp-bitstamp">
-                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                        <input type="hidden" name="action" value="preview_bitstamp">
-                        <div class="rp-grid">
-                            <label class="rp-field" for="bitstamp_day">Candle day<input id="bitstamp_day" name="day" type="date" required></label>
-                            <label class="rp-field" for="bitstamp_rate">USD/BTC close<input id="bitstamp_rate" name="rate" type="text" inputmode="decimal" required></label>
-                            <label class="rp-field" for="bitstamp_note">Source / reason (optional)<input id="bitstamp_note" name="note" type="text" maxlength="500"></label>
-                        </div>
-                        <div class="rp-actions"><button class="btn" type="submit">Preview change</button></div>
-                    </form>
-                    {% if bitstamp_preview %}
-                    <div class="rp-confirm">
-                        <strong>Confirm Bitstamp value for {{ bitstamp_preview.day }}</strong>
-                        <table><tbody>
-                            <tr><td>Currently used</td><td class="num" data-rp="old">{{ bitstamp_preview.old if bitstamp_preview.old is not none else 'missing' }}</td></tr>
-                            <tr><td>Downloaded candle</td><td class="num" data-rp="base">{{ bitstamp_preview.base if bitstamp_preview.base is not none else 'missing' }}</td></tr>
-                            <tr><td>New</td><td class="num" data-rp="new">{{ bitstamp_preview.new }}</td></tr>
-                            <tr><td>Note</td><td>{{ bitstamp_preview.note or '—' }}</td></tr>
-                        </tbody></table>
-                        <form method="post" action="{{ self_url }}#rp-bitstamp" class="rp-actions">
-                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                            <input type="hidden" name="action" value="confirm_bitstamp">
-                            <input type="hidden" name="bitstamp_token" value="{{ bitstamp_preview.token }}">
-                            <button class="btn rp-primary" type="submit">Confirm and log</button>
-                            <a href="{{ self_url }}#rp-bitstamp">Cancel</a>
-                            <span class="rp-muted">Valid 10 min · downloaded candle stays unchanged</span>
-                        </form>
-                    </div>
-                    {% endif %}
-                </div>
-                <details class="rp-sub"><summary class="rp-muted">Limits of Bitstamp data</summary>
-                    <ul class="rp-facts">
-                        <li>Daily OHLC close from <code>www.bitstamp.net</code>; its day boundary is observed, not guaranteed.</li>
-                        <li>Kept separate from manual rates and imported history; never mixed.</li>
-                        <li>A failed download saves nothing. Check Bitstamp's terms before use.</li>
-                    </ul></details>
-            </div>
-        </details>
     </section>
 </div>
 {% endblock %}

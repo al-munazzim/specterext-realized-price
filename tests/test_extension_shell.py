@@ -45,6 +45,25 @@ class ExtensionShellTests(unittest.TestCase):
         self.assertNotIn('fetch(', html)
         self.assertNotIn('http', html)
 
+    def test_only_local_import_and_manual_actions_are_exposed(self):
+        html = (PKG / "templates/realized_price/wallet.jinja").read_text()
+        controller = (PKG / "controller.py").read_text()
+        for action in ("import", "preview_history", "confirm_history", "select_series",
+                       "preview_correction", "confirm_correction"):
+            self.assertIn(f'value="{action}"', html)
+            self.assertIn(f'"{action}"', controller)
+        for action in ("provider_consent", "refresh_bitstamp", "preview_bitstamp", "confirm_bitstamp"):
+            self.assertNotIn(f'value="{action}"', html)
+            self.assertNotIn(f'"{action}"', controller)
+        self.assertNotIn('value="bitstamp"', html)
+        self.assertNotIn('fetch_missing', controller)
+
+    def test_obsolete_bitstamp_modules_are_not_shipped(self):
+        for name in ("bitstamp_transport.py", "bitstamp_series.py", "bitstamp_corrections.py"):
+            self.assertFalse((PKG / name).exists())
+        for name in ("controller.py", "display_consent.py", "templates/realized_price/wallet.jinja"):
+            self.assertNotIn("bitstamp", (PKG / name).read_text().lower())
+
 
 if __name__ == "__main__":
     unittest.main()
