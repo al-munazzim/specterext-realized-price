@@ -275,6 +275,38 @@ class SpecterIntegrationTests(unittest.TestCase):
                             "SELECT rate FROM history_daily_rates WHERE source='own-archive' AND day='2011-01-01'").fetchone(), ("1",))
                     self.assertIn(b'data-rp="value">24.00<', client.get(url).data)
                     self.assertEqual(fetch.call_count, 1)
+                    # Selecting the local series, viewing it, and receiving a new
+                    # confirmed output on a covered UTC day never trigger a fetch.
+                    self.assertEqual(client.post(url, data={"csrf_token": csrf,
+                        "action": "select_series", "series": json.dumps(SERIES)}).status_code, 200)
+                    wallet = admin.wallet_manager.wallets["demo"]
+                    wallet.full_utxo = [{"txid": "covered", "vout": 0, "amount": 1.0,
+                        "confirmations": 1, "blocktime": day}]
+                    covered = client.get(url)
+                    self.assertIn(b'data-rp="value">10.00<', covered.data)  # manual override wins
+                    self.assertNotIn(b'manually download the full Coin Metrics CSV and preview an update', covered.data)
+                    wallet.full_utxo.append({"txid": "new-covered", "vout": 1,
+                        "amount": 2.0, "confirmations": 1, "blocktime": day + 86400})
+                    self.assertIn(b'data-rp="value">18.00<', client.get(url).data)
+                    self.assertEqual(fetch.call_count, 1)
+                    # A closed day outside the series gets No rate and a voluntary
+                    # full-series action, not an implicit wallet-date request.
+                    missing_day = int(datetime(2010, 7, 17, tzinfo=timezone.utc).timestamp())
+                    wallet.full_utxo.append({"txid": "old-gap", "vout": 0,
+                        "amount": 1.0, "confirmations": 1, "blocktime": missing_day})
+                    gap_view = client.get(url)
+                    self.assertIn(b'>No rate<', gap_view.data)
+                    self.assertIn(b'manually download the full Coin Metrics CSV and preview an update', gap_view.data)
+                    self.assertEqual(fetch.call_count, 1)
+                    wallet.full_utxo = [{"txid": "today", "vout": 0,
+                        "amount": 1.0, "confirmations": 1,
+                        "blocktime": int(datetime.combine(datetime.now(timezone.utc).date(),
+                            datetime.min.time(), tzinfo=timezone.utc).timestamp())}]
+                    today_view = client.get(url)
+                    self.assertIn(b'>No rate<', today_view.data)
+                    self.assertIn(b"Today's UTC end-of-day price cannot exist", today_view.data)
+                    self.assertNotIn(b'manually download the full Coin Metrics CSV and preview an update', today_view.data)
+                    self.assertEqual(fetch.call_count, 1)
                     again = client.post(url, data={"csrf_token": csrf, "action": "preview_coinmetrics"})
                     self.assertIn(b'Added 0', again.data)
                     self.assertIn(b'changed 0', again.data)

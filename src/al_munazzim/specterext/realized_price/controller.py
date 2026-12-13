@@ -8,6 +8,7 @@ import sqlite3
 import stat
 from contextlib import closing
 from decimal import Decimal
+from datetime import datetime, timezone
 from urllib.parse import quote
 
 from flask import current_app, render_template, request
@@ -23,7 +24,7 @@ from .wallet_snapshot import snapshot
 from .service import RealizedPriceExtension
 from .account_rates import account_rate_db
 from .manual_store import load_manual_rates
-from .coinmetrics_series import URL as COINMETRICS_URL, LICENSE as COINMETRICS_LICENSE, preview_update, apply_update
+from .coinmetrics_series import URL as COINMETRICS_URL, LICENSE as COINMETRICS_LICENSE, SERIES as COINMETRICS_SERIES, preview_update, apply_update
 from .coinmetrics_download import download as download_coinmetrics
 import requests
 
@@ -319,6 +320,11 @@ def wallet_view(wallet_alias):
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
             message, status = "Local wallet valuation unavailable; no values shown.", 500
             result, details = None, []
+    # A missing block timestamp cannot be repaired by downloading more rates.
+    # Inspect only locally resolved UTC days; displaying a hint never fetches.
+    today_utc = datetime.now(timezone.utc).date().isoformat()
+    missing_days = {row["day"] for row in details
+                    if row["status"] == "rate unavailable" and row["day"] is not None}
     return render_template(
         "realized_price/wallet.jinja",
         wallet=wallet,
@@ -333,6 +339,9 @@ def wallet_view(wallet_alias):
         history_convention=CONVENTION,
         available_series=available_series,
         selected_series=selected,
+        coinmetrics_selected=(selected == COINMETRICS_SERIES),
+        missing_closed_days=any(day < today_utc for day in missing_days),
+        missing_today=(today_utc in missing_days),
         valuation_label=("Manual UTC-day USD" if selected is None else
                          f"{selected[0]} — {selected[1]} — {selected[2]} + account manual UTC-day overrides"),
         display_enabled=enabled,
