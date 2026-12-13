@@ -244,6 +244,45 @@ class SpecterIntegrationTests(unittest.TestCase):
                                                          "series": "bitstamp"}).status_code, 409)
                 self.assertIsNone(selected_series(data, admin.id, "demo"))
                 self.assertIn(b'data-rp="value">24.00<', client.get(url).data)
+                from datetime import date, timedelta
+                from unittest.mock import patch
+                start = date(2010, 7, 18)
+                csv = "time,PriceUSD\n" + "".join(
+                    f"{start + timedelta(days=i)},2\n"
+                    for i in range((datetime.now(timezone.utc).date() - start).days))
+                with patch("al_munazzim.specterext.realized_price.controller.download_coinmetrics", return_value=csv) as fetch:
+                    self.assertEqual(client.get(url).status_code, 200)
+                    self.assertEqual(client.post(url, data={"action": "preview_coinmetrics"}).status_code, 302)
+                    fetch.assert_not_called()
+                    first = client.post(url, data={"csrf_token": csrf, "action": "preview_coinmetrics"})
+                    self.assertEqual(first.status_code, 200)
+                    self.assertIn(b'data-rp="coinmetrics-diff"', first.data)
+                    self.assertEqual(fetch.call_count, 1)
+                    token = re.search(rb'name="coinmetrics_token" value="([^"]+)"', first.data).group(1).decode()
+                    fields = {"csrf_token": csrf, "action": "confirm_coinmetrics", "coinmetrics_token": token, "coinmetrics_csv": csv}
+                    self.assertEqual(client.post(url, data={**fields, "coinmetrics_csv": csv + "x"}).status_code, 409)
+                    # Real browsers submit textarea newlines as CRLF, unlike Flask's test client.
+                    browser_fields = {**fields, "coinmetrics_csv": csv.replace("\n", "\r\n")}
+                    self.assertEqual(client.post("/svc/realized_price/wallet/other/realized-price", data=fields).status_code, 409)
+                    self.assertEqual(client.post(url, data=browser_fields).status_code, 200)
+                    self.assertEqual(client.post(url, data=fields).status_code, 409)
+                    self.assertEqual(fetch.call_count, 1)
+                    with sqlite3.connect(Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3") as history_conn:
+                        from al_munazzim.specterext.realized_price.coinmetrics_series import SERIES
+                        self.assertEqual(history_conn.execute(
+                            "SELECT rate FROM history_daily_rates WHERE source=? AND currency=? AND convention=? AND day='2011-01-01'", SERIES).fetchone(), ("2",))
+                        self.assertEqual(history_conn.execute(
+                            "SELECT rate FROM history_daily_rates WHERE source='own-archive' AND day='2011-01-01'").fetchone(), ("1",))
+                    self.assertIn(b'data-rp="value">24.00<', client.get(url).data)
+                    self.assertEqual(fetch.call_count, 1)
+                    again = client.post(url, data={"csrf_token": csrf, "action": "preview_coinmetrics"})
+                    self.assertIn(b'Added 0', again.data)
+                    self.assertIn(b'changed 0', again.data)
+                    again_token = re.search(rb'name="coinmetrics_token" value="([^"]+)"', again.data)
+                    self.assertIsNotNone(again_token)
+                    self.assertIn(b'no update needed', client.post(url, data={**fields,
+                        "coinmetrics_token": again_token.group(1).decode()}).data)
+                    self.assertEqual(fetch.call_count, 2)
 
 
 if __name__ == "__main__":
