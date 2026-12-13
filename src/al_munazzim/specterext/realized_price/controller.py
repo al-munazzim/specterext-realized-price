@@ -100,7 +100,10 @@ def wallet_view(wallet_alias):
                     # The only download entrypoint; GET, display and wallet changes stay offline.
                     text = download_coinmetrics(current_app.specter)
                 else:
-                    text = request.form["coinmetrics_csv"]
+                    # Browsers serialize textarea line breaks as CRLF on form POST.
+                    # The preview token hashes the downloaded LF text, so restore
+                    # that representation before validating the signed digest.
+                    text = request.form["coinmetrics_csv"].replace("\r\n", "\n")
                 payload = None
                 if action == "confirm_coinmetrics":
                     payload = signer.loads(request.form["coinmetrics_token"], max_age=600)

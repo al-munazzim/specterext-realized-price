@@ -84,6 +84,10 @@ class UpdatePreview:
 def preview_update(conn: sqlite3.Connection, text: str, *, today: date | None = None) -> UpdatePreview:
     proposed = parse_csv(text, today=today)
     old = _stored(conn)
+    # A still-fresh but lagging publisher response must not erase known-good days.
+    # This applies to previews and to apply_update's locked revalidation alike.
+    if old and next(reversed(proposed)) < max(old):
+        raise ValueError('Coin Metrics history ends before the stored last day')
     return UpdatePreview(
         next(iter(proposed)), next(reversed(proposed)), len(proposed),
         len(proposed.keys() - old.keys()),

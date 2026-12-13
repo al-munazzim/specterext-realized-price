@@ -261,8 +261,10 @@ class SpecterIntegrationTests(unittest.TestCase):
                     token = re.search(rb'name="coinmetrics_token" value="([^"]+)"', first.data).group(1).decode()
                     fields = {"csrf_token": csrf, "action": "confirm_coinmetrics", "coinmetrics_token": token, "coinmetrics_csv": csv}
                     self.assertEqual(client.post(url, data={**fields, "coinmetrics_csv": csv + "x"}).status_code, 409)
+                    # Real browsers submit textarea newlines as CRLF, unlike Flask's test client.
+                    browser_fields = {**fields, "coinmetrics_csv": csv.replace("\n", "\r\n")}
                     self.assertEqual(client.post("/svc/realized_price/wallet/other/realized-price", data=fields).status_code, 409)
-                    self.assertEqual(client.post(url, data=fields).status_code, 200)
+                    self.assertEqual(client.post(url, data=browser_fields).status_code, 200)
                     self.assertEqual(client.post(url, data=fields).status_code, 409)
                     self.assertEqual(fetch.call_count, 1)
                     with sqlite3.connect(Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3") as history_conn:
