@@ -48,7 +48,7 @@ class CoinMetricsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_csv(BASE, today=date(2010, 7, 25))  # latest is >3 completed days behind
 
-    def test_full_diff_noop_revision_removal_and_manual_override(self):
+    def test_full_diff_noop_revision_and_manual_override(self):
         initial = preview_update(self.db, BASE, today=TODAY)
         self.assertEqual((initial.added, initial.changed, initial.removed, initial.unchanged), (3, 0, 0, 0))
         self.assertTrue(apply_update(self.db, BASE, initial.digest, today=TODAY))
@@ -61,10 +61,19 @@ class CoinMetricsTests(unittest.TestCase):
         key = ('manual', 'USD', '2010-07-19')
         self.assertEqual(effective_rates(self.db, SERIES, ['2010-07-19'], 'USD')[key], Decimal('9'))
         self.assertEqual(effective_rates(self.db, SERIES, ['2010-07-19'], 'USD', include_manual=False)[key], Decimal('4'))
-        short = csv(('2010-07-18', '1'), ('2010-07-19', '4'), ('2010-07-20', '3'))
-        removal = preview_update(self.db, short, today=TODAY)
-        self.assertEqual((removal.added, removal.changed, removal.removed, removal.unchanged), (0, 0, 1, 3))
-        self.assertTrue(apply_update(self.db, short, removal.digest, today=TODAY))
+
+    def test_fresh_truncated_publisher_response_keeps_last_known_day(self):
+        initial = preview_update(self.db, BASE, today=TODAY)
+        apply_update(self.db, BASE, initial.digest, today=TODAY)
+        short = csv(('2010-07-18', '1'), ('2010-07-19', '2'))
+        self.assertEqual(len(parse_csv(short, today=TODAY)), 2)  # independently fresh
+        with self.assertRaisesRegex(ValueError, 'stored last day'):
+            preview_update(self.db, short, today=TODAY)
+        with self.assertRaisesRegex(ValueError, 'stored last day'):
+            apply_update(self.db, short, initial.digest, today=TODAY)
+        self.assertEqual(preview_update(self.db, BASE, today=TODAY).unchanged, 3)
+        self.assertEqual(effective_rates(self.db, SERIES, ['2010-07-20'], 'USD', include_manual=False)
+                         [('manual', 'USD', '2010-07-20')], Decimal('3'))
 
     def test_stale_preview_and_failed_write_keep_last_good(self):
         first = preview_update(self.db, BASE, today=TODAY)
