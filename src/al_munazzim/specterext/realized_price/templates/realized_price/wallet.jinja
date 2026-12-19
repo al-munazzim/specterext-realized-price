@@ -9,7 +9,8 @@
 {% set act = request.form.get('action', 'import') if request.method == 'POST' else '' %}
 {% set sections = {'display': 'summary', 'select_series': 'source',
                    'import': 'manual', 'preview_correction': 'manual', 'confirm_correction': 'manual',
-                   'preview_history': 'history', 'confirm_history': 'history'} %}
+                   'preview_history': 'history', 'confirm_history': 'history',
+                   'preview_coinmetrics': 'coinmetrics', 'confirm_coinmetrics': 'coinmetrics'} %}
 {% set msg_section = sections.get(act, 'top') if import_message else '' %}
 {% macro status(section, preview=none) %}{% if msg_section == section and not (preview and (message_status or 200) < 400) %}<p role="status" class="rp-msg {{ 'rp-err' if message_status and message_status >= 400 else 'rp-ok' }}">{{ import_message }}</p>{% endif %}{% endmacro %}
 {% set source_name = 'Manual rates' if selected_series is none else selected_series[0] + ' history' %}
@@ -177,6 +178,36 @@
     <section id="rp-data">
         <h3><span class="rp-step">2</span>Rate data</h3>
         <p class="rp-muted">Stored on this machine. Each block feeds one source above.</p>
+        <details class="rp-panel" id="rp-coinmetrics" {% if msg_section == 'coinmetrics' or coinmetrics_preview %}open{% endif %}>
+            <summary><span class="rp-title">Coin Metrics full-history import / update</span></summary>
+            <div class="rp-body">
+                {{ status('coinmetrics', coinmetrics_preview) }}
+                <p>Only clicking Download starts a network request to <a href="{{ coinmetrics_url }}">{{ coinmetrics_url }}</a> for the <strong>entire</strong> BTC/USD CSV. Specter's configured connection is used (Tor-only must have a remote-DNS Tor proxy); no wallet identifiers or dates are sent. There is no automatic fetch. If unavailable, import a local CSV below.</p>
+                <p class="rp-muted">Coin Metrics PriceUSD is a UTC end-of-day reference, not an exchange candle or cost basis. Today's price cannot exist until after UTC midnight. {{ coinmetrics_license }}. No data is bundled.</p>
+                <form method="post" action="{{ self_url }}#rp-coinmetrics">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="action" value="preview_coinmetrics">
+                    <button class="btn" type="submit">Download full CSV and preview</button>
+                </form>
+                {% if coinmetrics_preview %}
+                {% set c = coinmetrics_preview.report %}
+                <div class="rp-confirm">
+                    <strong>Confirm complete Coin Metrics base replacement?</strong>
+                    <p data-rp="coinmetrics-range">{{ c.first_day }} – {{ c.last_day }} ({{ c.rows }} days)</p>
+                    <p data-rp="coinmetrics-diff">Added {{ c.added }} · changed {{ c.changed }} · removed {{ c.removed }} · unchanged {{ c.unchanged }}.</p>
+                    <p class="rp-muted">Private manual corrections and other local series stay intact. Selecting this source remains a separate action.</p>
+                    <form method="post" action="{{ self_url }}#rp-coinmetrics">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="action" value="confirm_coinmetrics">
+                        <input type="hidden" name="coinmetrics_token" value="{{ coinmetrics_preview.token }}">
+                        <textarea name="coinmetrics_csv" hidden>{{ coinmetrics_preview.csv }}</textarea>
+                        <button class="btn rp-primary" type="submit">Confirm full-series update</button>
+                        <a href="{{ self_url }}#rp-coinmetrics">Cancel</a>
+                    </form>
+                </div>
+                {% endif %}
+            </div>
+        </details>
 
         {# A: manual #}
         <details class="rp-panel" id="rp-manual" {% if msg_section == 'manual' or correction_preview %}open{% endif %}>

@@ -6,6 +6,7 @@ import json
 import secrets
 import sqlite3
 import stat
+from contextlib import closing
 from decimal import Decimal
 from urllib.parse import quote
 
@@ -22,6 +23,9 @@ from .wallet_snapshot import snapshot
 from .service import RealizedPriceExtension
 from .account_rates import account_rate_db
 from .manual_store import load_manual_rates
+from .coinmetrics_series import URL as COINMETRICS_URL, LICENSE as COINMETRICS_LICENSE, preview_update, apply_update
+from .coinmetrics_download import download as download_coinmetrics
+import requests
 
 realized_price_endpoint = RealizedPriceExtension.blueprint
 
@@ -72,7 +76,7 @@ def wallet_view(wallet_alias):
     if not any(w and w.alias == wallet_alias for w in manager.wallets.values()):
         return "", 404
     wallet = manager.get_by_alias(wallet_alias)
-    message, status, preview, history_preview = None, 200, None, None
+    message, status, preview, history_preview, coinmetrics_preview = None, 200, None, None, None
     user_id = str(current_user.id)
     data_folder = current_app.specter.data_folder
     available_series = []
@@ -84,7 +88,51 @@ def wallet_view(wallet_alias):
         pass
     except (OSError, sqlite3.Error):
         message, status = "Local history unavailable.", 500
-    if request.method == "POST" and request.form.get("action") in ("preview_history", "confirm_history"):
+    if request.method == "POST" and request.form.get("action") in ("preview_coinmetrics", "confirm_coinmetrics"):
+        action = request.form["action"]
+        if request.content_length is None or request.content_length > 9 * 1024 * 1024:
+            message, status = "Coin Metrics request too large.", 413
+        else:
+            try:
+                signer = URLSafeTimedSerializer(current_app.secret_key, salt="realized-coinmetrics-v1")
+                if action == "preview_coinmetrics":
+                    # The only download entrypoint; GET, display and wallet changes stay offline.
+                    text = download_coinmetrics(current_app.specter)
+                else:
+                    # Browsers serialize textarea line breaks as CRLF on form POST.
+                    # The preview token hashes the downloaded LF text, so restore
+                    # that representation before validating the signed digest.
+                    text = request.form["coinmetrics_csv"].replace("\r\n", "\n")
+                payload = None
+                if action == "confirm_coinmetrics":
+                    payload = signer.loads(request.form["coinmetrics_token"], max_age=600)
+                    if not isinstance(payload, list) or len(payload) != 5 or payload[:2] != [user_id, wallet_alias] or payload[3] != hashlib.sha256(text.encode("utf-8")).hexdigest():
+                        raise ValueError("changed preview")
+                    db = _private_rate_db(data_folder)
+                else:
+                    try:
+                        db = _existing_rate_db(data_folder)
+                    except FileNotFoundError:
+                        db = ":memory:"
+                with closing(sqlite3.connect(db)) as conn, conn:
+                    if action == "preview_coinmetrics":
+                        report = preview_update(conn, text)
+                        token = signer.dumps([user_id, wallet_alias, report.digest,
+                                              hashlib.sha256(text.encode("utf-8")).hexdigest(), secrets.token_urlsafe(24)])
+                        coinmetrics_preview = {"report": report, "csv": text, "token": token}
+                        message = "Review the entire Coin Metrics series before confirming. Nothing imported yet."
+                    else:
+                        assert payload is not None
+                        conn.execute("BEGIN IMMEDIATE")
+                        conn.execute("CREATE TABLE IF NOT EXISTS coinmetrics_confirmations (nonce TEXT PRIMARY KEY)")
+                        conn.execute("INSERT INTO coinmetrics_confirmations VALUES (?)", (payload[4],))
+                        changed = apply_update(conn, text, payload[2])
+                        message = "Coin Metrics base series updated; manual corrections unchanged." if changed else "Coin Metrics series unchanged; no update needed."
+            except (BadSignature, SignatureExpired, KeyError, ValueError, UnicodeError, TypeError, sqlite3.IntegrityError):
+                message, status = "Invalid or stale Coin Metrics preview; existing rates unchanged.", 409
+            except (OSError, sqlite3.Error, requests.RequestException):
+                message, status = "Coin Metrics download or local update unavailable; existing rates unchanged.", 503
+    elif request.method == "POST" and request.form.get("action") in ("preview_history", "confirm_history"):
         if request.content_length is None or request.content_length > 9 * 1024 * 1024:
             message, status = "History request too large (maximum 8 MiB CSV).", 413
         else:
@@ -279,6 +327,9 @@ def wallet_view(wallet_alias):
         message_status=status,
         correction_preview=preview,
         history_preview=history_preview,
+        coinmetrics_preview=coinmetrics_preview,
+        coinmetrics_url=COINMETRICS_URL,
+        coinmetrics_license=COINMETRICS_LICENSE,
         history_convention=CONVENTION,
         available_series=available_series,
         selected_series=selected,
