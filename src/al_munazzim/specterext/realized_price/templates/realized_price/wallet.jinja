@@ -124,7 +124,11 @@
                 </div>
             </div>
             {% if result.missing_btc %}
-            <p class="rp-hint">{{ btc(result.missing_btc) }} BTC have no rate for their block day in <strong>{{ source_name }}</strong>. Missing days are never filled from another source — add them under <a href="#rp-data">Rate data</a>.</p>
+            <p class="rp-hint">{{ btc(result.missing_btc) }} BTC have no rate for their block day in <strong>{{ source_name }}</strong>. Missing days are never filled from another source.
+                {% if coinmetrics_selected and missing_closed_days %}You may <a href="#rp-coinmetrics">manually download the full Coin Metrics CSV and preview an update</a>; this is never automatic. If the published CSV still lacks a day, keep No rate or add a private <a href="#rp-manual">manual rate</a>.
+                {% else %}Add a rate under <a href="#rp-data">Rate data</a>.{% endif %}
+                {% if missing_today %}Today's UTC end-of-day price cannot exist until the day closes; retrying the download now will not fill it.{% endif %}
+            </p>
             {% elif result.pending_btc %}
             <p class="rp-muted">Pending outputs get a rate once confirmed; until then the price is partial.</p>
             {% endif %}
