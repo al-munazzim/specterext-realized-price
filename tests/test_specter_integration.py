@@ -250,7 +250,8 @@ class SpecterIntegrationTests(unittest.TestCase):
                 csv = "time,PriceUSD\n" + "".join(
                     f"{start + timedelta(days=i)},2\n"
                     for i in range((datetime.now(timezone.utc).date() - start).days))
-                with patch("al_munazzim.specterext.realized_price.controller.download_coinmetrics", return_value=csv) as fetch:
+                with patch("al_munazzim.specterext.realized_price.controller.download_coinmetrics", return_value=csv) as fetch, \
+                        patch("socket.socket.connect", side_effect=AssertionError("unexpected connection")) as connect:
                     self.assertEqual(client.get(url).status_code, 200)
                     self.assertEqual(client.post(url, data={"action": "preview_coinmetrics"}).status_code, 302)
                     fetch.assert_not_called()
@@ -288,6 +289,12 @@ class SpecterIntegrationTests(unittest.TestCase):
                     wallet.full_utxo.append({"txid": "new-covered", "vout": 1,
                         "amount": 2.0, "confirmations": 1, "blocktime": day + 86400})
                     self.assertIn(b'data-rp="value">18.00<', client.get(url).data)
+                    # Jan 1 and 2 both have manual overrides. Jan 4 only has the CSV rate.
+                    wallet.full_utxo.append({"txid": "csv-only", "vout": 0,
+                        "amount": 3.0, "confirmations": 1, "blocktime": day + 3 * 86400})
+                    csv_view = client.get(url)
+                    self.assertIn(b'data-rp="value">24.00<', csv_view.data)
+                    self.assertNotIn(b'>No rate<', csv_view.data)
                     self.assertEqual(fetch.call_count, 1)
                     # A closed day outside the series gets No rate and a voluntary
                     # full-series action, not an implicit wallet-date request.
@@ -307,6 +314,7 @@ class SpecterIntegrationTests(unittest.TestCase):
                     self.assertIn(b"Today's UTC end-of-day price cannot exist", today_view.data)
                     self.assertNotIn(b'manually download the full Coin Metrics CSV and preview an update', today_view.data)
                     self.assertEqual(fetch.call_count, 1)
+                    connect.assert_not_called()
                     again = client.post(url, data={"csrf_token": csrf, "action": "preview_coinmetrics"})
                     self.assertIn(b'Added 0', again.data)
                     self.assertIn(b'changed 0', again.data)
