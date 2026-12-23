@@ -107,17 +107,19 @@ with tempfile.TemporaryDirectory(prefix="realized-multi-") as data:
                        {"action": "display", "enabled": "on"}):
             assert b.post(archive, data={**fields, "csrf_token": bt}).status_code == 200
 
-        def publish(csv):
+        def preview_form(client, csrf_token, csv):
             with patch("al_munazzim.specterext.realized_price.controller.download_coinmetrics",
                        return_value=csv) as fetch:
-                preview = a.post(url, data={"action": "preview_coinmetrics", "csrf_token": at})
+                preview = client.post(url, data={"action": "preview_coinmetrics", "csrf_token": csrf_token})
                 assert preview.status_code == 200
                 signed = re.search(rb'name="coinmetrics_token" value="([^"]+)"', preview.data)
                 assert signed is not None
-                confirmed = a.post(url, data={"action": "confirm_coinmetrics", "csrf_token": at,
-                    "coinmetrics_token": signed.group(1).decode(), "coinmetrics_csv": csv})
-                assert confirmed.status_code == 200
                 fetch.assert_called_once()
+                return {"action": "confirm_coinmetrics", "csrf_token": csrf_token,
+                        "coinmetrics_token": signed.group(1).decode(), "coinmetrics_csv": csv}
+
+        def publish(csv):
+            assert a.post(url, data=preview_form(a, at, csv)).status_code == 200
 
         start = date.fromisoformat(FIRST_DAY)
         initial = "time,PriceUSD\n" + "".join(
@@ -153,7 +155,13 @@ with tempfile.TemporaryDirectory(prefix="realized-multi-") as data:
             assert b'data-rp="value">99.00<' in local
 
         check_views(2, 0)
+        # Bob reviews a different revision before Alice commits hers.
+        pending = preview_form(b, bt, initial.replace("2024-01-01,2\n", "2024-01-01,3\n"))
         publish(initial.replace("2024-01-01,2\n", "2024-01-01,5\n") + f"{yesterday},7\n")
+        check_views(5, 7)
+        stale = b.post(url, data=pending)
+        assert stale.status_code == 409, stale.status_code
+        assert b"Invalid or stale Coin Metrics preview" in stale.data
         check_views(5, 7)
         copy_store(snapshot, shared)
         check_views(2, 0)
