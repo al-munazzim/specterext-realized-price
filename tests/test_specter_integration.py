@@ -268,6 +268,14 @@ class SpecterIntegrationTests(unittest.TestCase):
                     first = client.post(url, data={"csrf_token": csrf, "action": "preview_coinmetrics"})
                     self.assertEqual(first.status_code, 200)
                     self.assertIn(b'data-rp="coinmetrics-diff"', first.data)
+                    def assert_shared_warning(response):
+                        html = response.get_data(as_text=True)
+                        start = html.index("Confirm complete Coin Metrics base replacement?")
+                        end = html.index("Confirm full-series update", start)
+                        self.assertIn("This updates prices for everyone using this series.", html[start:end])
+                        self.assertIn("It won’t change anyone’s manual rates or wallet settings.", html[start:end])
+
+                    assert_shared_warning(first)
                     self.assertEqual(fetch.call_count, 1)
                     token = re.search(rb'name="coinmetrics_token" value="([^"]+)"', first.data).group(1).decode()
                     fields = {"csrf_token": csrf, "action": "confirm_coinmetrics", "coinmetrics_token": token, "coinmetrics_csv": csv}
@@ -329,6 +337,7 @@ class SpecterIntegrationTests(unittest.TestCase):
                     again = client.post(url, data={"csrf_token": csrf, "action": "preview_coinmetrics"})
                     self.assertIn(b'Added 0', again.data)
                     self.assertIn(b'changed 0', again.data)
+                    assert_shared_warning(again)
                     again_token = re.search(rb'name="coinmetrics_token" value="([^"]+)"', again.data)
                     self.assertIsNotNone(again_token)
                     self.assertIn(b'no update needed', client.post(url, data={**fields,
