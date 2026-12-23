@@ -292,7 +292,7 @@ def wallet_view(wallet_alias):
             # Do not create a price database on page view. Open an existing private
             # store read-only, without allowing a symlink or permissive files.
             outputs = list(wallet.full_utxo)  # all outputs, including locked; never a paginated table
-            rates = {}
+            base_rates, account_rates = {}, {}
             days = [utc_day(o["blocktime"]) for o in outputs
                     if o.get("confirmations", 0) > 0 and type(o.get("blocktime")) is int
                     and o["blocktime"] >= 0]
@@ -303,7 +303,7 @@ def wallet_view(wallet_alias):
                     raise ValueError("selected history missing")
             else:
                 with sqlite3.connect("file:" + quote(db) + "?mode=ro", uri=True) as conn:
-                    rates = effective_rates(conn, selected, days, "USD", include_manual=False)
+                    base_rates = effective_rates(conn, selected, days, "USD", include_manual=False)
             try:
                 manual_db = _account_db(data_folder, user_id)
             except FileNotFoundError:
@@ -311,11 +311,15 @@ def wallet_view(wallet_alias):
             else:
                 with sqlite3.connect("file:" + quote(manual_db) + "?mode=ro", uri=True) as conn:
                     try:
-                        rates.update(load_manual_rates(conn, "USD", days))
+                        account_rates = load_manual_rates(conn, "USD", days)
                     except sqlite3.OperationalError as exc:
                         if "no such table" not in str(exc):
                             raise
-            result, details = snapshot(wallet_alias, outputs, rates, enabled=True,
+            source = None
+            if selected is not None:
+                source = "Coin Metrics" if selected == COINMETRICS_SERIES else f"Imported: {selected[0]}"
+            result, details = snapshot(wallet_alias, outputs, account_rates, enabled=True,
+                                       base_rates=base_rates, base_source=source,
                                        network=current_app.specter.chain or "mainnet", currency="USD")
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
             message, status = "Local wallet valuation unavailable; no values shown.", 500

@@ -137,7 +137,9 @@
                 <tbody>{% for row in details %}
                 <tr><td><span class="rp-txid" title="{{ row.txid }}:{{ row.vout }}">{{ row.txid[:8] }}…{{ row.txid[-4:] }}:{{ row.vout }}</span>{% if row.locked %} <span class="rp-pill">locked</span>{% endif %}</td>
                     <td class="num">{{ btc(row.amount_btc) }}</td><td>{{ row.day or '—' }}</td>
-                    <td class="num">{{ usd(row.rate) }}</td><td class="num">{{ usd(row.value) }}</td>
+                    <td class="num">{{ usd(row.rate) }}
+                        {% if row.source %}<br><small>{{ row.source|e }}{% if row.base_rate is not none %} ({{ row.base_source|e }}: {{ usd(row.base_rate) }}){% endif %}</small>{% endif %}
+                    </td><td class="num">{{ usd(row.value) }}</td>
                     <td>{% if row.status == 'valued' %}<span class="rp-pill valued">Valued</span>{% elif row.status == 'pending' %}<span class="rp-pill">Pending</span>{% else %}<span class="rp-pill missing">No rate</span>{% endif %}</td></tr>
                 {% endfor %}</tbody>
             </table>

@@ -223,9 +223,19 @@ class SpecterIntegrationTests(unittest.TestCase):
                 self.assertIn(b"2 of 3 confirmed BTC", client.get(url).data)
                 self.assertIn(b">No rate<", client.get(url).data)
                 self.assertIn(b'data-rp="value">2.00<', client.get(url).data)
+                def output_row(response, txid):
+                    return response.data.split(b'title="' + txid + b':0"', 1)[1].split(b'</tr>', 1)[0]
+
+                initial = client.get(url)
+                self.assertIn(b'<small>Imported: own-archive</small>', output_row(initial, b'archived'))
+                self.assertIn(b'>No rate<', output_row(initial, b'gap'))
+                self.assertIn(b'>Pending<', output_row(initial, b'pending'))
                 override = client.post(url, data={"csrf_token": csrf, "rates_csv":
                     "currency,day,rate\nUSD,2011-01-01,10\nUSD,2011-01-02,4\n"})
                 self.assertEqual(override.status_code, 200)
+                self.assertIn(b'<small>Manual override (Imported: own-archive: 1.00)</small>',
+                              output_row(override, b'archived'))
+                self.assertIn(b'<small>Manual</small>', output_row(override, b'gap'))
                 self.assertIn(b'data-rp="value">24.00<', client.get(url).data)
                 self.assertIn(b"3 of 3 confirmed BTC", client.get(url).data)
                 self.assertIn(b'data-rp="price">8.00<', client.get(url).data)
@@ -294,6 +304,7 @@ class SpecterIntegrationTests(unittest.TestCase):
                         "amount": 3.0, "confirmations": 1, "blocktime": day + 3 * 86400})
                     csv_view = client.get(url)
                     self.assertIn(b'data-rp="value">24.00<', csv_view.data)
+                    self.assertIn(b'<small>Coin Metrics</small>', output_row(csv_view, b'csv-only'))
                     self.assertNotIn(b'>No rate<', csv_view.data)
                     self.assertEqual(fetch.call_count, 1)
                     # A closed day outside the series gets No rate and a voluntary

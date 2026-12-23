@@ -3,10 +3,11 @@
 from decimal import Decimal
 
 from .calculation import SATS_PER_BTC, UtxoRate, calculate
-from .rate_policy import manual_rates, utc_day
+from .rate_policy import MANUAL_SOURCE, manual_rates, utc_day
 
 
-def snapshot(wallet_alias, utxos, daily_rates, *, enabled=False, network="mainnet", currency="USD"):
+def snapshot(wallet_alias, utxos, daily_rates, *, enabled=False, network="mainnet", currency="USD",
+             base_rates=None, base_source=None):
     """Value the complete wallet.full_utxo snapshot against local UTC block-day rates.
 
     Never use transaction receive time for a confirmed output. A confirmed output
@@ -24,7 +25,9 @@ def snapshot(wallet_alias, utxos, daily_rates, *, enabled=False, network="mainne
             blocktime = None
         rows.append((output, int(amount), confirmed))
         timestamps.append(blocktime)
-    rates = manual_rates(timestamps, currency, daily_rates, display_enabled=enabled, network=network)
+    base_rates = base_rates or {}
+    effective = {**base_rates, **daily_rates}
+    rates = manual_rates(timestamps, currency, effective, display_enabled=enabled, network=network)
     inputs = [
         UtxoRate(wallet_alias, output["txid"], output["vout"], amount, confirmed, rate)
         for (output, amount, confirmed), rate in zip(rows, rates)
@@ -39,4 +42,15 @@ def snapshot(wallet_alias, utxos, daily_rates, *, enabled=False, network="mainne
         for (output, amount, confirmed), timestamp, rate, value in
         zip(rows, timestamps, rates, result.per_utxo_value)
     ]
+    for row in details:
+        row.update(source=None, base_rate=None)
+        if row["rate"] is None:
+            continue
+        key = (MANUAL_SOURCE, currency.upper(), row["day"])
+        if key not in daily_rates:
+            row["source"] = base_source
+        elif key in base_rates:
+            row.update(source="Manual override", base_rate=base_rates[key], base_source=base_source)
+        else:
+            row["source"] = "Manual"
     return result, details
