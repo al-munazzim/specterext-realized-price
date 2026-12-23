@@ -6,6 +6,7 @@ import re
 import socket
 import sqlite3
 import tempfile
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 from cryptoadvance.specter.config import DevelopmentConfig
@@ -13,6 +14,7 @@ from cryptoadvance.specter.server import create_app, init_app
 from cryptoadvance.specter.user import User
 from cryptoadvance.specter.util.password import hash_password
 from al_munazzim.specterext.realized_price.account_rates import account_rate_db
+from al_munazzim.specterext.realized_price.coinmetrics_series import FIRST_DAY, SERIES
 from al_munazzim.specterext.realized_price.history_import import CONVENTION
 from al_munazzim.specterext.realized_price.display_consent import display_enabled
 
@@ -34,12 +36,18 @@ with tempfile.TemporaryDirectory(prefix="realized-multi-") as data:
         specter = app.specter
         specter.config["auth"]["method"] = "usernamepassword"
         app.config["LOGIN_DISABLED"] = False
+        yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
+        midnight = datetime.combine(yesterday, datetime.min.time(), timezone.utc)
         for name in ("alice", "bob"):
             user = User(name, name, hash_password(name + "-test-pass"), {}, specter)
             specter.user_manager.add_user(user)
             user.wallet_manager.wallets["demo"] = SimpleNamespace(
                 alias="demo", name="Demo", full_utxo=[{"txid": "local", "vout": 0,
                 "amount": 1.0, "confirmations": 1, "blocktime": 1704067200}])
+            outputs = user.wallet_manager.wallets["demo"].full_utxo
+            outputs.append({**outputs[0], "txid": "new-day", "blocktime": int(midnight.timestamp())})
+            user.wallet_manager.wallets["archive"] = SimpleNamespace(
+                alias="archive", name="Archive", full_utxo=list(outputs))
             user.check_wallet_manager = lambda: None
     assert app.config["WTF_CSRF_ENABLED"] and not app.config["LOGIN_DISABLED"]
     url = "/svc/realized_price/wallet/demo/realized-price"
@@ -92,6 +100,45 @@ with tempfile.TemporaryDirectory(prefix="realized-multi-") as data:
         assert a.post(url, data={"action": "confirm_correction", "correction_token": token, "csrf_token": at}).status_code == 200
         assert b'data-rp="value">43.00<' in a.get(url).data
         assert b'data-rp="value">99.00<' in b.get(url).data
+        # Alice confirms a shared revision; Bob does not need to reselect or refresh.
+        archive = url.replace("/demo/", "/archive/")
+        for fields in ({"action": "select_series", "series": choice},
+                       {"action": "display", "enabled": "on"}):
+            assert b.post(archive, data={**fields, "csrf_token": bt}).status_code == 200
+
+        def publish(csv):
+            with patch("al_munazzim.specterext.realized_price.controller.download_coinmetrics",
+                       return_value=csv) as fetch:
+                preview = a.post(url, data={"action": "preview_coinmetrics", "csrf_token": at})
+                assert preview.status_code == 200
+                signed = re.search(rb'name="coinmetrics_token" value="([^"]+)"', preview.data)
+                assert signed is not None
+                confirmed = a.post(url, data={"action": "confirm_coinmetrics", "csrf_token": at,
+                    "coinmetrics_token": signed.group(1).decode(), "coinmetrics_csv": csv})
+                assert confirmed.status_code == 200
+                fetch.assert_called_once()
+
+        start = date.fromisoformat(FIRST_DAY)
+        initial = "time,PriceUSD\n" + "".join(
+            f"{start + timedelta(days=i)},2\n" for i in range((yesterday - start).days))
+        publish(initial)
+        for client, csrf_token in ((a, at), (b, bt)):
+            assert client.post(url, data={"action": "select_series", "series": json.dumps(SERIES),
+                                          "csrf_token": csrf_token}).status_code == 200
+
+        def check_views(base_price, added):
+            for client, private in ((a, 43), (b, 99)):
+                page = client.get(url).data
+                assert f'Manual override (Coin Metrics: {base_price}.00)'.encode() in page
+                assert f'data-rp="value">{private + added}.00<'.encode() in page
+                assert (b'<small>Coin Metrics</small>' in page) == bool(added)
+            local = b.get(archive).data
+            assert b'Manual override (Imported: test-local: 10.00)' in local
+            assert b'data-rp="value">99.00<' in local
+
+        check_views(2, 0)
+        publish(initial.replace("2024-01-01,2\n", "2024-01-01,5\n") + f"{yesterday},7\n")
+        check_views(5, 7)
         assert a.post(url, data={"action": "display", "enabled": "off", "csrf_token": at}).status_code == 200
         assert not display_enabled(data, "alice", "demo") and display_enabled(data, "bob", "demo")
     assert not attempts, attempts
