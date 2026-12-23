@@ -4,6 +4,7 @@ Uses an isolated Specter data directory and an in-memory wallet stub; no Bitcoin
 node or regtest UI is involved. Never use an existing wallet data directory.
 """
 
+import hashlib
 import os
 import re
 import sqlite3
@@ -263,7 +264,22 @@ class SpecterIntegrationTests(unittest.TestCase):
                 with patch("al_munazzim.specterext.realized_price.controller.download_coinmetrics", return_value=csv) as fetch, \
                         patch("socket.socket.connect", side_effect=AssertionError("unexpected connection")) as connect:
                     self.assertEqual(client.get(url).status_code, 200)
-                    self.assertEqual(client.post(url, data={"action": "preview_coinmetrics"}).status_code, 302)
+                    def store_snapshot():
+                        root = Path(data) / "extensions/realized_price"
+                        return {p.relative_to(root): hashlib.sha256(p.read_bytes()).digest()
+                                for p in root.rglob("*") if p.is_file()}
+
+                    def assert_csrf_rejected(form):
+                        before = store_snapshot()
+                        calls = fetch.call_count
+                        self.assertEqual(client.post(url, data=form).status_code, 302)
+                        self.assertEqual(store_snapshot(), before)
+                        self.assertEqual(fetch.call_count, calls)
+                        connect.assert_not_called()
+
+                    assert_csrf_rejected({"action": "preview_coinmetrics"})
+                    assert_csrf_rejected({"action": "display", "enabled": "off"})
+                    assert_csrf_rejected({"rates_csv": "currency,day,rate\nUSD,2024-01-03,3\n"})
                     fetch.assert_not_called()
                     first = client.post(url, data={"csrf_token": csrf, "action": "preview_coinmetrics"})
                     self.assertEqual(first.status_code, 200)
@@ -282,6 +298,9 @@ class SpecterIntegrationTests(unittest.TestCase):
                     self.assertEqual(client.post(url, data={**fields, "coinmetrics_csv": csv + "x"}).status_code, 409)
                     # Real browsers submit textarea newlines as CRLF, unlike Flask's test client.
                     browser_fields = {**fields, "coinmetrics_csv": csv.replace("\n", "\r\n")}
+                    # Keep the valid preview token and payload; vary only CSRF.
+                    assert_csrf_rejected({k: v for k, v in browser_fields.items() if k != "csrf_token"})
+                    assert_csrf_rejected({**browser_fields, "csrf_token": "invalid"})
                     self.assertEqual(client.post("/svc/realized_price/wallet/other/realized-price", data=fields).status_code, 409)
                     self.assertEqual(client.post(url, data=browser_fields).status_code, 200)
                     self.assertEqual(client.post(url, data=fields).status_code, 409)
