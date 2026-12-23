@@ -6,6 +6,7 @@ import re
 import socket
 import sqlite3
 import tempfile
+from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -122,6 +123,21 @@ with tempfile.TemporaryDirectory(prefix="realized-multi-") as data:
         initial = "time,PriceUSD\n" + "".join(
             f"{start + timedelta(days=i)},2\n" for i in range((yesterday - start).days))
         publish(initial)
+        # Snapshot only the shared store, before either wallet selects it.
+        snapshot = Path(data) / "before-update.sqlite3"
+        snapshot.touch(mode=0o600, exist_ok=False)
+
+        def copy_store(source, target):
+            for path in (source, target):
+                assert path.stat().st_mode & 0o777 == 0o600
+                assert path.stat().st_uid == os.getuid()
+            with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src, \
+                    closing(sqlite3.connect(target)) as dst:
+                assert src.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+                src.backup(dst)
+                assert dst.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+
+        copy_store(shared, snapshot)
         for client, csrf_token in ((a, at), (b, bt)):
             assert client.post(url, data={"action": "select_series", "series": json.dumps(SERIES),
                                           "csrf_token": csrf_token}).status_code == 200
@@ -139,6 +155,11 @@ with tempfile.TemporaryDirectory(prefix="realized-multi-") as data:
         check_views(2, 0)
         publish(initial.replace("2024-01-01,2\n", "2024-01-01,5\n") + f"{yesterday},7\n")
         check_views(5, 7)
+        copy_store(snapshot, shared)
+        check_views(2, 0)
+        for name in ("alice", "bob"):
+            assert display_enabled(data, name, "demo")
+        assert shared.stat().st_mode & 0o777 == 0o600
         assert a.post(url, data={"action": "display", "enabled": "off", "csrf_token": at}).status_code == 200
         assert not display_enabled(data, "alice", "demo") and display_enabled(data, "bob", "demo")
     assert not attempts, attempts
