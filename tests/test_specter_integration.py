@@ -360,6 +360,7 @@ class SpecterIntegrationTests(unittest.TestCase):
                     again = client.post(url, data={"csrf_token": csrf, "action": "preview_coinmetrics"})
                     self.assertIn(b'Added 0', again.data)
                     self.assertIn(b'changed 0', again.data)
+                    self.assertNotIn(b'coinmetrics-revisions', again.data)
                     assert_shared_warning(again)
                     again_token = re.search(rb'name="coinmetrics_token" value="([^"]+)"', again.data)
                     self.assertIsNotNone(again_token)
@@ -369,6 +370,9 @@ class SpecterIntegrationTests(unittest.TestCase):
                     fetch.return_value = csv.replace("2011-01-01,2", "2011-01-01,5")
                     revision = client.post(url, data={"csrf_token": csrf, "action": "preview_coinmetrics"})
                     self.assertIn(b'changed 1', revision.data)
+                    details = revision.data.split(b'<details data-rp="coinmetrics-revisions">', 1)[1].split(b'</details>', 1)[0]
+                    # Jan 1 has a private override of 10; compare only the shared bases.
+                    self.assertEqual(re.findall(rb'<td>(.*?)</td>', details), [b'2011-01-01', b'2', b'5'])
                     self.assertIn(f'Last shared update (UTC): {imported_at}'.encode(), revision.data)
                     last_day = csv.splitlines()[-1].split(',')[0]
                     self.assertIn(f'Proposed price dates (UTC): {start} – {last_day}'.encode(), revision.data)

@@ -86,6 +86,7 @@ class UpdatePreview:
     unchanged: int
     digest: str  # binds the full proposed CSV AND the current base series
     last_imported_at: str | None
+    revisions: tuple[tuple[str, Decimal, Decimal], ...]
 
 
 def preview_update(conn: sqlite3.Connection, text: str, *, today: date | None = None) -> UpdatePreview:
@@ -95,14 +96,17 @@ def preview_update(conn: sqlite3.Connection, text: str, *, today: date | None = 
     # This applies to previews and to apply_update's locked revalidation alike.
     if old and next(reversed(proposed)) < max(old):
         raise ValueError('Coin Metrics history ends before the stored last day')
+    revisions = tuple((day, old[day], rate) for day, rate in proposed.items()
+                      if day in old and old[day] != rate)
     return UpdatePreview(
         next(iter(proposed)), next(reversed(proposed)), len(proposed),
         len(proposed.keys() - old.keys()),
-        sum(old[d] != value for d, value in proposed.items() if d in old),
+        len(revisions),
         len(old.keys() - proposed.keys()),
         sum(old[d] == value for d, value in proposed.items() if d in old),
         _digest(old) + ':' + _digest(proposed),
         imported_at,
+        revisions,
     )
 
 

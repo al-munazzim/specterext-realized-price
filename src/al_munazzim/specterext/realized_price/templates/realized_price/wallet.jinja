@@ -202,6 +202,19 @@
                     <p data-rp="coinmetrics-last-update">Last shared update (UTC): {{ c.last_imported_at or 'Not yet imported' }}</p>
                     <p data-rp="coinmetrics-range">Proposed price dates (UTC): {{ c.first_day }} – {{ c.last_day }} ({{ c.rows }} days)</p>
                     <p data-rp="coinmetrics-diff">Added {{ c.added }} · changed {{ c.changed }} · removed {{ c.removed }} · unchanged {{ c.unchanged }}.</p>
+                    {% if c.revisions %}
+                    <details data-rp="coinmetrics-revisions">
+                        <summary>Review revised shared base prices (USD)</summary>
+                        <table>
+                            <thead><tr><th>UTC day</th><th>Current</th><th>Proposed</th></tr></thead>
+                            <tbody>
+                            {% for day, current, proposed in c.revisions %}
+                                <tr><td>{{ day }}</td><td>{{ current }}</td><td>{{ proposed }}</td></tr>
+                            {% endfor %}
+                            </tbody>
+                        </table>
+                    </details>
+                    {% endif %}
                     <p><strong>This updates prices for everyone using this series.</strong> It won’t change anyone’s manual rates or wallet settings.</p>
                     <p class="rp-muted">Other local series stay intact. Selecting this source remains a separate action.</p>
                     <form method="post" action="{{ self_url }}#rp-coinmetrics">
