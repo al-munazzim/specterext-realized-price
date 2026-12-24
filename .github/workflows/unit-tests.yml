@@ -31,10 +31,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Build and install extension wheel with Specter
-        run: |
-          python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheels" .
-          python -m pip install cryptoadvance.specter==2.4.0 "$RUNNER_TEMP"/wheels/*.whl
+      - name: Build extension wheel
+        run: python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheels" .
+      - name: Verify templates, logo and wheel payload without bundled price data
+        run: python -I tests/check_wheel.py "$RUNNER_TEMP"/wheels/*.whl
+      - name: Install checked wheel with Specter
+        run: python -m pip install cryptoadvance.specter==2.4.0 "$RUNNER_TEMP"/wheels/*.whl
       - name: Verify installed extension import path
         run: |
           python -I - <<'PY'
