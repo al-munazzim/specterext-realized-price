@@ -163,6 +163,40 @@ with tempfile.TemporaryDirectory(prefix="realized-multi-") as data:
         assert stale.status_code == 409, stale.status_code
         assert b"Invalid or stale Coin Metrics preview" in stale.data
         check_views(5, 7)
+        # Fail after DELETE and a real partial replacement, not during preview.
+        retry = preview_form(b, bt, initial.replace("2024-01-01,2\n", "2024-01-01,8\n")
+                             + f"{yesterday},9\n")
+        partial = []
+
+        class FailingWrite(sqlite3.Connection):
+            def executemany(self, sql, rows):
+                if not sql.startswith("INSERT INTO history_daily_rates"):
+                    return super().executemany(sql, rows)
+                self.execute(sql, next(iter(rows)))
+                partial.append(self.execute(
+                    "SELECT count(*) FROM history_daily_rates WHERE source=?", SERIES[:1]
+                ).fetchone()[0])
+                raise sqlite3.OperationalError("simulated write failure")
+
+        def shared_state():
+            with closing(sqlite3.connect(shared)) as db:
+                return tuple(db.iterdump())
+
+        before = shared_state()
+        real_connect = sqlite3.connect
+
+        def connect(path, *args, **kwargs):
+            if Path(path) == shared:
+                kwargs["factory"] = FailingWrite
+            return real_connect(path, *args, **kwargs)
+
+        with patch.object(sqlite3, "connect", connect):
+            failed = b.post(url, data=retry)
+        assert partial == [1], partial
+        assert failed.status_code == 503, failed.status_code
+        assert b"local update unavailable; existing rates unchanged" in failed.data
+        assert shared_state() == before
+        check_views(5, 7)
         copy_store(snapshot, shared)
         check_views(2, 0)
         for name in ("alice", "bob"):
