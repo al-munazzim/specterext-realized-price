@@ -199,7 +199,8 @@
                 {% set c = coinmetrics_preview.report %}
                 <div class="rp-confirm">
                     <strong>Confirm complete Coin Metrics base replacement?</strong>
-                    <p data-rp="coinmetrics-range">{{ c.first_day }} – {{ c.last_day }} ({{ c.rows }} days)</p>
+                    <p data-rp="coinmetrics-last-update">Last shared update (UTC): {{ c.last_imported_at or 'Not yet imported' }}</p>
+                    <p data-rp="coinmetrics-range">Proposed price dates (UTC): {{ c.first_day }} – {{ c.last_day }} ({{ c.rows }} days)</p>
                     <p data-rp="coinmetrics-diff">Added {{ c.added }} · changed {{ c.changed }} · removed {{ c.removed }} · unchanged {{ c.unchanged }}.</p>
                     <p><strong>This updates prices for everyone using this series.</strong> It won’t change anyone’s manual rates or wallet settings.</p>
                     <p class="rp-muted">Other local series stay intact. Selecting this source remains a separate action.</p>

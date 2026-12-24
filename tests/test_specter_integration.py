@@ -292,6 +292,7 @@ class SpecterIntegrationTests(unittest.TestCase):
                         self.assertIn("It won’t change anyone’s manual rates or wallet settings.", html[start:end])
 
                     assert_shared_warning(first)
+                    self.assertIn(b'Last shared update (UTC): Not yet imported', first.data)
                     self.assertEqual(fetch.call_count, 1)
                     token = re.search(rb'name="coinmetrics_token" value="([^"]+)"', first.data).group(1).decode()
                     fields = {"csrf_token": csrf, "action": "confirm_coinmetrics", "coinmetrics_token": token, "coinmetrics_csv": csv}
@@ -307,6 +308,9 @@ class SpecterIntegrationTests(unittest.TestCase):
                     self.assertEqual(fetch.call_count, 1)
                     with sqlite3.connect(Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3") as history_conn:
                         from al_munazzim.specterext.realized_price.coinmetrics_series import SERIES
+                        imported_at = history_conn.execute(
+                            "SELECT imported_at FROM history_series WHERE source=? AND currency=? AND convention=?",
+                            SERIES).fetchone()[0]
                         self.assertEqual(history_conn.execute(
                             "SELECT rate FROM history_daily_rates WHERE source=? AND currency=? AND convention=? AND day='2011-01-01'", SERIES).fetchone(), ("2",))
                         self.assertEqual(history_conn.execute(
@@ -362,6 +366,12 @@ class SpecterIntegrationTests(unittest.TestCase):
                     self.assertIn(b'no update needed', client.post(url, data={**fields,
                         "coinmetrics_token": again_token.group(1).decode()}).data)
                     self.assertEqual(fetch.call_count, 2)
+                    fetch.return_value = csv.replace("2011-01-01,2", "2011-01-01,5")
+                    revision = client.post(url, data={"csrf_token": csrf, "action": "preview_coinmetrics"})
+                    self.assertIn(b'changed 1', revision.data)
+                    self.assertIn(f'Last shared update (UTC): {imported_at}'.encode(), revision.data)
+                    last_day = csv.splitlines()[-1].split(',')[0]
+                    self.assertIn(f'Proposed price dates (UTC): {start} – {last_day}'.encode(), revision.data)
 
 
 if __name__ == "__main__":

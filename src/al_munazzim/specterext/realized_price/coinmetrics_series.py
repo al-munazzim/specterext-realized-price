@@ -54,14 +54,20 @@ def parse_csv(text: str, *, today: date | None = None) -> dict[str, Decimal]:
     return rows
 
 
-def _stored(conn: sqlite3.Connection) -> dict[str, Decimal]:
+def _stored(conn: sqlite3.Connection) -> tuple[dict[str, Decimal], str | None]:
+    # Read prices and their import time from the same SQLite snapshot.
+    rates = {}
+    imported_at = None
     try:
-        return {day: _rate(rate) for day, rate in conn.execute(
-            'SELECT day,rate FROM history_daily_rates WHERE source=? AND currency=? AND convention=?', SERIES)}
+        for day, rate, imported_at in conn.execute(
+                'SELECT day,rate,imported_at FROM history_daily_rates '
+                'JOIN history_series USING (source,currency,convention) '
+                'WHERE source=? AND currency=? AND convention=?', SERIES):
+            rates[day] = _rate(rate)
     except sqlite3.OperationalError as exc:
         if 'no such table' not in str(exc):
             raise
-        return {}
+    return rates, imported_at
 
 
 def _digest(rows: dict[str, Decimal]) -> str:
@@ -79,11 +85,12 @@ class UpdatePreview:
     removed: int
     unchanged: int
     digest: str  # binds the full proposed CSV AND the current base series
+    last_imported_at: str | None
 
 
 def preview_update(conn: sqlite3.Connection, text: str, *, today: date | None = None) -> UpdatePreview:
     proposed = parse_csv(text, today=today)
-    old = _stored(conn)
+    old, imported_at = _stored(conn)
     # A still-fresh but lagging publisher response must not erase known-good days.
     # This applies to previews and to apply_update's locked revalidation alike.
     if old and next(reversed(proposed)) < max(old):
@@ -95,6 +102,7 @@ def preview_update(conn: sqlite3.Connection, text: str, *, today: date | None = 
         len(old.keys() - proposed.keys()),
         sum(old[d] == value for d, value in proposed.items() if d in old),
         _digest(old) + ':' + _digest(proposed),
+        imported_at,
     )
 
 
