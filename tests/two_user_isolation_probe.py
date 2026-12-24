@@ -163,7 +163,12 @@ def run(data, snapshot, yesterday, restored):
         check_views(2, 0)
         # Bob reviews a different revision before Alice commits hers.
         pending = preview_form(b, bt, initial.replace("2024-01-01,2\n", "2024-01-01,3\n"))
-        publish(initial.replace("2024-01-01,2\n", "2024-01-01,5\n") + f"{yesterday},7\n")
+        clock = "itsdangerous.TimestampSigner.get_timestamp"
+        issued = int(datetime.now(timezone.utc).timestamp())
+        with patch(clock, return_value=issued):
+            revision = preview_form(a, at, initial.replace("2024-01-01,2\n", "2024-01-01,5\n")
+                                    + f"{yesterday},7\n")
+        assert a.post(url, data=revision).status_code == 200
         check_views(5, 7)
         stale = b.post(url, data=pending)
         assert stale.status_code == 409, stale.status_code
@@ -202,6 +207,21 @@ def run(data, snapshot, yesterday, restored):
         assert failed.status_code == 503, failed.status_code
         assert b"local update unavailable; existing rates unchanged" in failed.data
         assert shared_state() == before
+        check_views(5, 7)
+
+        # Isolate expiry from restart/session changes in this disposable store.
+        # Restoring the snapshot removes the consumed nonce and resets the base.
+        copy_store(snapshot, shared)
+        restored_state = shared_state()
+        with patch(clock, return_value=issued + 601):
+            expired = a.post(url, data=revision)
+        assert expired.status_code == 409, expired.status_code
+        assert b"Invalid or stale Coin Metrics preview" in expired.data
+        assert shared_state() == restored_state
+        check_views(2, 0)
+        # Positive control: the identical form still works at the inclusive limit.
+        with patch(clock, return_value=issued + 600):
+            assert a.post(url, data=revision).status_code == 200
         check_views(5, 7)
 
     assert not attempts, attempts
