@@ -6,6 +6,8 @@ import re
 import socket
 import sqlite3
 import tempfile
+from multiprocessing import get_context
+from pathlib import Path
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -21,27 +23,33 @@ from al_munazzim.specterext.realized_price.display_consent import display_enable
 
 if os.environ.get("SPECTER_REAL_INTEGRATION") != "1":
     raise SystemExit("requires installed Specter")
-with tempfile.TemporaryDirectory(prefix="realized-multi-") as data:
-    class Config(DevelopmentConfig):
-        SPECTER_DATA_FOLDER = data
-        SERVICES_LOAD_FROM_CWD = False
-        EXTENSION_LIST = ["al_munazzim.specterext.realized_price.service"]
-        SERVICES_DEVSTATUS_THRESHOLD = "alpha"
-        ENABLE_SCHEDULER = False
-        SESSION_PROTECTION = None
-        LOGIN_DISABLED = False
-    globals()["Config"] = Config
+
+
+class Config(DevelopmentConfig):
+    SERVICES_LOAD_FROM_CWD = False
+    EXTENSION_LIST = ["al_munazzim.specterext.realized_price.service"]
+    SERVICES_DEVSTATUS_THRESHOLD = "alpha"
+    ENABLE_SCHEDULER = False
+    SESSION_PROTECTION = None
+    LOGIN_DISABLED = False
+
+
+def run(data, snapshot, yesterday, restored):
+    Config.SPECTER_DATA_FOLDER = data
     app = create_app(Config)
     with app.app_context():
         init_app(app)
         specter = app.specter
         specter.config["auth"]["method"] = "usernamepassword"
         app.config["LOGIN_DISABLED"] = False
-        yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
         midnight = datetime.combine(yesterday, datetime.min.time(), timezone.utc)
         for name in ("alice", "bob"):
-            user = User(name, name, hash_password(name + "-test-pass"), {}, specter)
-            specter.user_manager.add_user(user)
+            if restored:
+                user = specter.user_manager.get_user_by_username(name)
+                assert user is not None and user.id == name
+            else:
+                user = User(name, name, hash_password(name + "-test-pass"), {}, specter)
+                specter.user_manager.add_user(user)
             user.wallet_manager.wallets["demo"] = SimpleNamespace(
                 alias="demo", name="Demo", full_utxo=[{"txid": "local", "vout": 0,
                 "amount": 1.0, "confirmations": 1, "blocktime": 1704067200}])
@@ -66,6 +74,27 @@ with tempfile.TemporaryDirectory(prefix="realized-multi-") as data:
             assert response.status_code == 200, response.status_code
             return re.search(rb'name="csrf_token" value="([^"]+)"', response.data).group(1).decode()
         at, bt = csrf(a), csrf(b)
+        archive = url.replace("/demo/", "/archive/")
+
+        def check_views(base_price, added):
+            for client, private in ((a, 43), (b, 99)):
+                page = client.get(url).data
+                assert f'Manual override (Coin Metrics: {base_price}.00)'.encode() in page
+                assert f'data-rp="value">{private + added}.00<'.encode() in page
+                assert (b'<small>Coin Metrics</small>' in page) == bool(added)
+            local = b.get(archive).data
+            assert b'Manual override (Imported: test-local: 10.00)' in local
+            assert b'data-rp="value">99.00<' in local
+
+        if restored:
+            check_views(2, 0)
+            for name in ("alice", "bob"):
+                assert display_enabled(data, name, "demo")
+            assert a.post(url, data={"action": "display", "enabled": "off", "csrf_token": at}).status_code == 200
+            assert not display_enabled(data, "alice", "demo") and display_enabled(data, "bob", "demo")
+            assert not attempts, attempts
+            return
+
         base = {"history_csv": "day,currency,rate\n2024-01-01,USD,10\n",
                 "history_source": "test-local", "history_provenance": "synthetic",
                 "history_license": "synthetic", "history_convention": CONVENTION}
@@ -74,7 +103,6 @@ with tempfile.TemporaryDirectory(prefix="realized-multi-") as data:
         token = re.search(rb'name="history_token" value="([^"]+)"', p.data).group(1).decode()
         assert a.post(url, data={**base, "action": "confirm_history", "history_token": token, "csrf_token": at}).status_code == 200
         # Simulate a pre-upgrade shared manual row; neither account may inherit it.
-        from pathlib import Path
         shared = Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3"
         with sqlite3.connect(shared) as conn:
             conn.execute("CREATE TABLE manual_daily_rates (source TEXT, currency TEXT, day TEXT, rate TEXT, schema_version INTEGER)")
@@ -102,7 +130,6 @@ with tempfile.TemporaryDirectory(prefix="realized-multi-") as data:
         assert b'data-rp="value">43.00<' in a.get(url).data
         assert b'data-rp="value">99.00<' in b.get(url).data
         # Alice confirms a shared revision; Bob does not need to reselect or refresh.
-        archive = url.replace("/demo/", "/archive/")
         for fields in ({"action": "select_series", "series": choice},
                        {"action": "display", "enabled": "on"}):
             assert b.post(archive, data={**fields, "csrf_token": bt}).status_code == 200
@@ -126,33 +153,12 @@ with tempfile.TemporaryDirectory(prefix="realized-multi-") as data:
             f"{start + timedelta(days=i)},2\n" for i in range((yesterday - start).days))
         publish(initial)
         # Snapshot only the shared store, before either wallet selects it.
-        snapshot = Path(data) / "before-update.sqlite3"
         snapshot.touch(mode=0o600, exist_ok=False)
-
-        def copy_store(source, target):
-            for path in (source, target):
-                assert path.stat().st_mode & 0o777 == 0o600
-                assert path.stat().st_uid == os.getuid()
-            with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src, \
-                    closing(sqlite3.connect(target)) as dst:
-                assert src.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
-                src.backup(dst)
-                assert dst.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
 
         copy_store(shared, snapshot)
         for client, csrf_token in ((a, at), (b, bt)):
             assert client.post(url, data={"action": "select_series", "series": json.dumps(SERIES),
                                           "csrf_token": csrf_token}).status_code == 200
-
-        def check_views(base_price, added):
-            for client, private in ((a, 43), (b, 99)):
-                page = client.get(url).data
-                assert f'Manual override (Coin Metrics: {base_price}.00)'.encode() in page
-                assert f'data-rp="value">{private + added}.00<'.encode() in page
-                assert (b'<small>Coin Metrics</small>' in page) == bool(added)
-            local = b.get(archive).data
-            assert b'Manual override (Imported: test-local: 10.00)' in local
-            assert b'data-rp="value">99.00<' in local
 
         check_views(2, 0)
         # Bob reviews a different revision before Alice commits hers.
@@ -197,13 +203,7 @@ with tempfile.TemporaryDirectory(prefix="realized-multi-") as data:
         assert b"local update unavailable; existing rates unchanged" in failed.data
         assert shared_state() == before
         check_views(5, 7)
-        copy_store(snapshot, shared)
-        check_views(2, 0)
-        for name in ("alice", "bob"):
-            assert display_enabled(data, name, "demo")
-        assert shared.stat().st_mode & 0o777 == 0o600
-        assert a.post(url, data={"action": "display", "enabled": "off", "csrf_token": at}).status_code == 200
-        assert not display_enabled(data, "alice", "demo") and display_enabled(data, "bob", "demo")
+
     assert not attempts, attempts
     alice_db = account_rate_db(data, "realized_price", "alice")
     bob_db = account_rate_db(data, "realized_price", "bob")
@@ -213,4 +213,32 @@ with tempfile.TemporaryDirectory(prefix="realized-multi-") as data:
         assert conn.execute("select actor from manual_rate_audit").fetchone()[0] == "alice"
     with sqlite3.connect(bob_db) as conn:
         assert conn.execute("select rate from manual_daily_rates").fetchone()[0] == "99"
-    print("two password logins; shared history=10; manual Alice=43 Bob=99; correction token user-bound; display per-user; socket egress=none")
+
+
+def copy_store(source, target):
+    for path in (source, target):
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert path.stat().st_uid == os.getuid()
+    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src, \
+            closing(sqlite3.connect(target)) as dst:
+        assert src.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        src.backup(dst)
+        assert dst.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="realized-multi-") as root:
+        data = str(Path(root) / "specter")
+        snapshot = Path(root) / "before-update.sqlite3"
+        shared = Path(data) / "extensions/realized_price/manual-rates/rates.sqlite3"
+        yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
+        for restored in (False, True):
+            if restored:
+                copy_store(snapshot, shared)
+            worker = get_context("spawn").Process(target=run, args=(data, snapshot, yesterday, restored))
+            worker.start()
+            worker.join()
+            if worker.exitcode != 0:
+                raise SystemExit(f"Specter probe failed: restored={restored}, exit={worker.exitcode}")
+        assert shared.stat().st_mode & 0o777 == 0o600
+        print("Specter process restart: shared base 2 -> 5 -> 2; private 43/99; archive 10; display isolated")

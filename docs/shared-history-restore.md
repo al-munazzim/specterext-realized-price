@@ -27,5 +27,8 @@ preferences for this purpose. No automatic snapshot is created.
    Restart, discard open previews and check the prior dates and rates in both
    accounts, including private overrides, wallet selection and display settings.
 
-`tests/two_user_isolation_probe.py` exercises SQLite backup in both directions
-between requests with synthetic data. It does not test service restarts.
+`tests/two_user_isolation_probe.py` snapshots synthetic data between requests,
+exits the Specter process, restores the shared database, then starts a fresh
+Specter process on the same directory. Both accounts log in again; only the
+synthetic wallet fixtures are recreated. This tests application persistence,
+not a service manager, real wallet loading or the 600-second expiry interval.
