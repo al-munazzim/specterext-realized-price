@@ -1,5 +1,27 @@
 # specterext-realized-price
 
+[Try the alpha](#try-the-alpha) · [Changelog](CHANGELOG.md)
+
+## Try the alpha
+
+Use a disposable Linux test instance with a separate Specter data directory and no real funds. There is no published release. From a reviewed checkout, with `uv` and Python 3.11, build and install into a fresh environment:
+
+```sh
+uv venv --python 3.11 env
+uv build --wheel --out-dir wheels .
+env/bin/python -I tests/check_wheel.py wheels/*.whl
+uv pip install --python env/bin/python cryptoadvance.specter==2.4.0 wheels/*.whl
+uv pip check --python env/bin/python
+```
+
+1. In your test server's Python configuration, include `al_munazzim.specterext.realized_price.service` in `EXTENSION_LIST`, set `SERVICES_LOAD_FROM_CWD = False` and `SERVICES_DEVSTATUS_THRESHOLD = "alpha"`. This threshold admits other configured alpha extensions too. Do not lower it on a production server.
+2. Restart Specter using that configuration and `env/bin/python`. Sign in, activate **Realized Price (preview)** in the plugin chooser, then open a Bitcoin test wallet → **Realized Price** → **Show valuation**. This only enables local display for your account and wallet.
+3. Enter a manual rate for a confirmed output's UTC block day, or [import a history](#optional-coin-metrics-download), select it and click **Use this source**. Manual rates take priority. A missing day shows **No rate**, not zero. Pending outputs have no confirmed block day yet.
+
+**What does the number mean?** A 0.125 BTC output confirmed on a day with a 40,000 USD/BTC reference rate contributes 5,000 USD. The wallet rate is total valued USD divided by valued BTC. It is partial until every output is confirmed and valued. Even change sent back to yourself gets a new confirmation day. The result is neither what you paid nor a tax cost basis.
+
+## Calculation core
+
 Early **offline calculation core and Specter wallet tab** for the [Specter Desktop realized-price plan](https://github.com/al-munazzim/specterext-realized-price/issues/1). The authenticated tab offers per-user/wallet display consent (off by default), CSRF-protected manual CSV import, full-history import preview, and read-only USD valuation of the complete current UTXO snapshot against an explicitly selected local UTC-day series with manual overrides. Missing/pending outputs and partial totals are labeled separately from a complete BTC-weighted rate. There is no bundled dataset. This is not a release-ready extension. Valuation stays offline. An optional [Coin Metrics download](#optional-coin-metrics-download) lets you preview the full BTC/USD history before importing it.
 
 The pure module `al_munazzim.specterext.realized_price.calculation` accepts a complete, unpaginated snapshot of currently unspent Bitcoin outputs and caller-supplied historical fiat rates **per BTC**, then returns per-output realized values and a BTC-weighted wallet rate. New change outputs use their own creation rate, not the original purchase cost. This is **not tax or purchase cost basis**. No addresses, txids, wallet IDs, or keys are transmitted; the core performs no I/O.
